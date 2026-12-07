@@ -179,7 +179,7 @@ class PlaywrightImportPIRegisterProvider:
 def canonicalize_import_pi_number(raw_value: object) -> str | None:
     text = str(raw_value or "").strip().upper()
     match = re.fullmatch(
-        r"(BTL|KYL)\s*[/-]\s*(\d{2})\s*[/-]\s*(\d{4})(?:\s+(?:REV|REVISED)\b(?:[-\s]*\d+)?)?",
+        r"(BTL|KYL)\s*[/-]\s*(\d{2})\s*[/-]\s*(\d{4,5})(?:\s+(?:REV|REVISED)\b(?:[-\s]*\d+)?)?",
         text.replace("\\", "/"),
     )
     if match is None:

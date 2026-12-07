@@ -469,7 +469,7 @@ def _collect_pi_candidates(pages: list[ExtractedPage]) -> list[FieldCandidate]:
     patterns = (
         re.compile(
             r"(?i)\b(?:BTL|KYL)(?:\s*[/\\-]\s*|\s+)"
-            r"\d{2}(?:\s*[/\\-]\s*|\s+)\d{4}"
+            r"\d{2}(?:\s*[/\\-]\s*|\s+)\d{4,5}"
             r"(?=\s*(?:DATED|DATE|DT)\b|[^A-Z0-9]|$)"
         ),
         re.compile(
@@ -1043,7 +1043,7 @@ def _canonicalize_currency(raw: str) -> str | None:
 
 def _canonicalize_pi(raw: str, _hint: str | None) -> str | None:
     value = _safe_text(raw).strip().upper()
-    return value if re.fullmatch(r"(?:BTL|KYL)/\d{2}/\d{4}", value) else None
+    return value if re.fullmatch(r"(?:BTL|KYL)/\d{2}/\d{4,5}", value) else None
 
 
 def _canonicalize_related_export_lc(raw: str, hint: str | None) -> str | None:

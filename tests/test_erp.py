@@ -924,18 +924,20 @@ class ERPProviderTests(unittest.TestCase):
                         "SL.,Unit,PI Number,PI Date,Buyer Name,Description of Goods,Tenor,Bankers,HS Code,Qty.Bag,Qty.Kg,Price/KG,Total Amount,File No,LC Number",
                         '2,BADSHA TEXTILES LTD.,BTL/26/3761 REVISED-1,13.06.26,ARGON DENIMS LTD.,YARN,,Mercantile Bank PLC.,5510,13,650,3.35,"2,177.5",,',
                         '612,KAMAL YARN LIMITED,KYL/26/1925,18.06.26,ANANTA GARMENTS LTD.,YARN,120,Mutual Trust Bank PLC.,5203,80,"3,992",3.7,"14,770.4",K1653/26,0002228260404850',
+                        "613,BADSHA TEXTILES LTD.,BTL/26/10017 REVISED-1,19.06.26,ARGON DENIMS LTD.,YARN,,Mercantile Bank PLC.,5510,13,650,3,1950,,",
                     ]
                 ),
                 encoding="utf-8",
             )
 
-            rows = DelimitedImportPIRegisterProvider(export_path).lookup_pi_numbers(pi_numbers=["KYL/26/1925"])
-            revised_rows = DelimitedImportPIRegisterProvider(export_path).lookup_pi_numbers(pi_numbers=["BTL/26/3761"])
+            rows = DelimitedImportPIRegisterProvider(export_path).lookup_pi_numbers(
+                pi_numbers=["KYL/26/1925", "BTL/26/3761", "BTL/26/10017"]
+            )
 
         self.assertEqual(len(rows["KYL/26/1925"]), 1)
         self.assertEqual(rows["KYL/26/1925"][0].total_amount, "14770.4")
-        self.assertEqual(len(revised_rows["BTL/26/3761"]), 1)
-        self.assertEqual(revised_rows["BTL/26/3761"][0].pi_number, "BTL/26/3761")
+        self.assertEqual([row.pi_number for row in rows["BTL/26/3761"]], ["BTL/26/3761"])
+        self.assertEqual([row.pi_number for row in rows["BTL/26/10017"]], ["BTL/26/10017"])
 
     def test_delimited_export_provider_requires_ship_remarks_header_but_allows_blank_values(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

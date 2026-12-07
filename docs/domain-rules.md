@@ -512,13 +512,13 @@ The dashboard column is verification-only and should not be used to drive other 
 - If an extracted candidate BTB LC number does not satisfy one of the approved bank-specific shapes, the BTB LC number is not valid for deterministic phase-1 write processing.
 - PI number extraction for import BTB LC processing must come from LC clauses on pages that contain deterministic LC-message structure. Appended proforma-invoice or other non-LC pages are excluded even when they contain PI-like text. An isolated number that happens to equal a SWIFT field code, such as `20` in payment terms, is not sufficient LC-page evidence; require multiple field codes or a field code paired with its expected SWIFT label. A single BTB LC may reference one or more seller PIs, and every distinct PI found in the applicable LC pages must be preserved in deterministic document-occurrence order.
 - Every extracted seller PI must match one of these approved case-insensitive regex patterns:
-  - `btl/\d{2}/\d{4}`
-  - `kyl/\d{2}/\d{4}`
+  - `btl/\d{2}/\d{4,5}`
+  - `kyl/\d{2}/\d{4,5}`
 - Canonical import PI output uppercases ASCII letters and preserves slash separators, for example `BTL/26/0042`.
 - Repeated mentions of the same canonical PI are deduplicated while their occurrence-level provenance remains available.
 - If no seller PI is found, or any extracted PI-like candidate from the applicable LC clauses does not satisfy an approved regex pattern, seller PI extraction is not valid for deterministic phase-1 import processing.
 - Scanned PI pages are not a deterministic source for quantity in phase 1. After seller PI extraction, `import_btb_lc` must resolve those PI numbers through the ERP import PI register report `RptExportPInLC/PIRegisterCustomsPDL`.
-- ERP import PI register `PI Number` values may include a trailing revision marker such as `REVISED-1`; for ERP register matching only, the workflow canonicalizes that value to the base `BTL/YY/NNNN` or `KYL/YY/NNNN` seller PI number.
+- ERP import PI register `PI Number` values use the same four- or five-digit suffixes and may include a trailing revision marker such as `REVISED-1`. For ERP register matching, the workflow removes the revision marker and preserves all digits of the base seller PI number.
 - The ERP import PI register may split one PI across multiple rows. For each extracted PI, sum all matched `Total Amount` values and all matched `Qty.Kg` values using exact decimal arithmetic; then sum those per-PI totals across the ordered PI collection for the document.
 - Every extracted PI must have at least one ERP register row. Missing PI rows, invalid ERP `Total Amount`, invalid ERP `Qty.Kg`, or unreadable ERP report data are hard blocks.
 - The aggregated ERP PI `Total Amount` for all extracted PIs must exactly equal the extracted BTB LC value. No rounding, tolerance, currency conversion, or scanned-PI fallback is permitted.

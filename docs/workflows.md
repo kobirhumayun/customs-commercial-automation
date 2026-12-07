@@ -869,8 +869,8 @@ Result: UD is written to rows 11 and 14 only; the selection report records the e
 - extracted currency is mandatory and must match configured `import_amount_currency`
 - all distinct seller PI numbers in deterministic document-occurrence order
 - validate every extracted seller PI number from LC clauses against one of these case-insensitive regex patterns; an approved PI immediately followed by a date label without whitespace, such as `BTL/26/4271DATED`, is bounded before the date label and canonicalizes to `BTL/26/4271`:
-  - `btl/\d{2}/\d{4}`
-  - `kyl/\d{2}/\d{4}`
+  - `btl/\d{2}/\d{4,5}`
+  - `kyl/\d{2}/\d{4,5}`
 - these import seller PI references are distinct from the export PI profile `PDL-YY-NNNN` and must not be normalized with export PI rules
 - canonical import PI output uppercases ASCII letters and preserves slash separators
 - related export LC number from clause text
