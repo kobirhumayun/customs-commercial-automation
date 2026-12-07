@@ -269,6 +269,7 @@ class ImportBTBLCExtractionTests(unittest.TestCase):
             "missing_pi": _sample_text(pi_text=""),
             "malformed_date": _sample_text(date_text="31/02/2026"),
             "malformed_pi": _sample_text(pi_text="BTL/26/001"),
+            "pi_with_six_digits": _sample_text(pi_text="BTL/26/100170"),
             "conflicting_export_lc": _sample_text(
                 related_text=(
                     "EXPORT L/C NO. 1234567890 DATE 01-01-2026 "
@@ -280,6 +281,7 @@ class ImportBTBLCExtractionTests(unittest.TestCase):
             "missing_pi": "seller_pi_numbers",
             "malformed_date": "btb_lc_date",
             "malformed_pi": "seller_pi_numbers",
+            "pi_with_six_digits": "seller_pi_numbers",
             "conflicting_export_lc": "related_export_lc_number",
         }
         for name, text in cases.items():
@@ -293,13 +295,13 @@ class ImportBTBLCExtractionTests(unittest.TestCase):
 
     def test_pi_number_is_bounded_before_attached_dated_label(self) -> None:
         artifact = _extract_synthetic(
-            _sample_text(pi_text="BTL/26/4271DATED 2026-06-18")
+            _sample_text(pi_text="BTL/26/4271DATED 2026-06-18 and KYL/26/10017DATED 2026-06-19")
         )
 
         self.assertEqual(artifact["overall_extraction_decision"], "pass")
         self.assertEqual(
             artifact["fields"]["seller_pi_numbers"]["canonical"],
-            ["BTL/26/4271"],
+            ["BTL/26/4271", "KYL/26/10017"],
         )
 
     def test_city_bank_related_export_lc_clause_can_span_adjacent_pages(self) -> None:
