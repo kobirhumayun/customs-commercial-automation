@@ -13,6 +13,8 @@ Implementations must use configured roots (see `docs/architecture.md`) and creat
 Under `run_artifact_root/<workflow_id>/<run_id>/`:
 
 - `run_metadata.json`
+- `workbook_identity.json` for Phase 6D live runs. This preserves the resolved path independently of plan publication so that an interrupted run can still be attributed if its binding is damaged.
+- `recovery_assessment.json` in the new run when earlier candidates are found. Each finding records the workflow, prior run, artifact path, recommendation, blocking decision and a read-only diagnostic. Prior artifacts remain unchanged.
 - `mail_outcomes.jsonl` (canonical mail-level JSON report stream)
 - `staged_write_plan.json`
 - `target_probes.jsonl`

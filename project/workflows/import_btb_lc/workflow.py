@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 from project.erp import EmptyImportPIRegisterProvider, ImportPIRegisterProvider
 from project.erp.import_pi import format_import_pi_decimal, parse_import_pi_decimal
@@ -32,6 +32,7 @@ from project.workbook import (
     XLWingsWorkbookSnapshotProvider,
 )
 from project.workflows.import_btb_lc.evidence import ImportEvidence, confirmed_delivery, publish_once
+from project.workflows.write_guard import check_before_write, protect_import_writer
 from project.workflows.import_btb_lc.extraction import (
     IMPORT_BTB_LC_EXTRACTION_SCHEMA_VERSION,
     IMPORT_BTB_LC_REPORT_SCHEMA_VERSION,
@@ -130,6 +131,7 @@ class DirectoryAttachmentContentProvider:
         shutil.copy2(source_path, destination_path)
 
 
+@protect_import_writer
 def run_import_btb_lc_file_picker(
     *,
     input_path: Path | Iterable[Path],
@@ -138,6 +140,7 @@ def run_import_btb_lc_file_picker(
     run_id: str,
     run_artifact_root: Path | None = None,
     backup_root: Path | None = None,
+    config_path: Path | None = None,
     import_document_root: Path | None = None,
     state_timezone: str = "Asia/Dhaka",
     apply_live_writes: bool = False,
@@ -191,7 +194,8 @@ def run_import_btb_lc_file_picker(
     report = dict(allocation.workflow_report)
     report["state_timezone"] = state_timezone
     evidence.snapshot()
-    write_execution = _write_import_batch(evidence, report, allocation, workbook_snapshot, mutation_session_provider)
+    write_execution = _write_import_batch(evidence, report, allocation, workbook_snapshot, mutation_session_provider,
+                                          config_path)
     report["write_execution"] = write_execution
     report["overall_decision"] = _overall_decision_from_document_outcomes(
         report["document_outcomes"],
@@ -223,6 +227,7 @@ def run_import_btb_lc_file_picker(
     return summary
 
 
+@protect_import_writer
 def run_import_btb_lc_current_full(
     *,
     mail_snapshot: list[EmailMessage],
@@ -233,6 +238,7 @@ def run_import_btb_lc_current_full(
     run_id: str,
     run_artifact_root: Path | None = None,
     backup_root: Path | None = None,
+    config_path: Path | None = None,
     state_timezone: str = "Asia/Dhaka",
     source_folder_entry_id: str | None = None,
     destination_folder_entry_id: str | None = None,
@@ -253,6 +259,7 @@ def run_import_btb_lc_current_full(
         run_artifact_root=run_artifact_root, backup_root=backup_root,
         source_folder=source_folder_entry_id, destination_folder=destination_folder_entry_id,
     )
+    evidence.update(mail_moves_requested=move_mails)
     source_documents_root = evidence.root / "source_documents"
     extraction_directory = evidence.root / "extraction"
     source_documents_root.mkdir()
@@ -403,7 +410,8 @@ def run_import_btb_lc_current_full(
         run_id=run_id,
     )
     report["mail_outcomes"] = mail_outcomes
-    write_execution = _write_import_batch(evidence, report, allocation, workbook_snapshot, mutation_session_provider)
+    write_execution = _write_import_batch(evidence, report, allocation, workbook_snapshot, mutation_session_provider,
+                                          config_path)
     report["write_execution"] = write_execution
     mail_move = _execute_import_current_mail_moves(
         evidence=evidence,
@@ -594,17 +602,23 @@ def _publish_import_report(evidence: ImportEvidence, report: dict) -> tuple[Path
     return evidence.json_path, evidence.html_path
 
 
-def _write_import_batch(evidence, report, allocation, snapshot, provider):
+def _write_import_batch(evidence, report, allocation, snapshot, provider, config_path):
     try:
         evidence.prepare(report, allocation.staged_write_plan)
         if evidence.workbook is None:
             result = {"requested": False, "status": "not_requested", "target_probes": [],
                       "commit_marker": None, "discrepancies": []}
         else:
+            if allocation.staged_write_plan:
+                check_before_write(paths=evidence.paths, workbook=evidence.workbook, snapshot=snapshot,
+                                   config_path=config_path)
             result = execute_import_btb_lc_writes(
                 run_id=report["run_id"], workbook_snapshot=snapshot,
                 staged_write_plan=allocation.staged_write_plan, workbook_path=evidence.workbook,
                 mutation_session_provider=provider, evidence=evidence,
+                before_apply=lambda live: check_before_write(
+                    paths=evidence.paths, workbook=evidence.workbook, snapshot=live,
+                    config_path=config_path, repeat=True),
             )
         evidence.written(result)
         return result
@@ -621,6 +635,7 @@ def execute_import_btb_lc_writes(
     workbook_path: Path,
     mutation_session_provider: WorkbookMutationSessionProvider | None = None,
     evidence: ImportEvidence | None = None,
+    before_apply: Callable[[WorkbookSnapshot], None] | None = None,
 ) -> dict[str, object]:
     if not staged_write_plan:
         return {
@@ -678,6 +693,8 @@ def execute_import_btb_lc_writes(
             staged_write_plan=staged_write_plan,
         )
         probes.extend(prevalidation["target_probes"])
+        if before_apply and not prevalidation["discrepancies"]:
+            before_apply(live_snapshot)
         if evidence:
             evidence.prevalidated(probes, not prevalidation["discrepancies"])
         if prevalidation["discrepancies"]:

@@ -87,6 +87,14 @@ def verify_recovery_inputs(root: Path, meta: dict, plan: list) -> None:
     if meta.get("write_phase_status") == "committed":
         execution = read_json(root / "write_execution.json")
         verify_probes(root, plan, execution["target_probes"], post_write=True)
+    verify_move_evidence(root, meta)
+    if not plan:
+        raise ArtifactError(f"Import has no staged operations to recover: {root}")
+
+
+def verify_move_evidence(root: Path, meta: dict) -> None:
+    if meta["launcher_path"] not in ("current_full", "file_picker"):
+        raise ArtifactError(f"Unknown Import launcher at {root}")
     if meta.get("mail_move_phase_status") not in ("completed", "not_started"):
         raise ArtifactError(f"Import mail delivery requires manual verification: {root}")
     if meta["launcher_path"] == "current_full" and meta["mail_move_phase_status"] == "completed":
@@ -98,6 +106,8 @@ def verify_recovery_inputs(root: Path, meta: dict, plan: list) -> None:
             marker_path = root / "mail_move_markers" / f"{identity}.json"
             marker = read_json(marker_path)
             if (not isinstance(marker, dict) or marker.get("move_status") != "moved"
+                    or operation["mail_move_operation_id"] != identity or operation["run_id"] != root.name
+                    or not marker.get("moved_at_utc")
                     or not confirmed_delivery(operation, marker.get("move_execution_receipt"))
                     or any(marker.get(k) != operation[k] for k in (
                         "run_id", "mail_id", "mail_move_operation_id", "entry_id", "source_folder", "destination_folder"
@@ -105,8 +115,6 @@ def verify_recovery_inputs(root: Path, meta: dict, plan: list) -> None:
                 raise ArtifactError(f"Unconfirmed Import mail delivery: {marker_path}")
     elif (root / "mail_move_plan.json").exists() or any((root / "mail_move_markers").glob("*.json")):
         raise ArtifactError(f"Unexpected Import mail move evidence: {root}")
-    if not plan:
-        raise ArtifactError(f"Import has no staged operations to recover: {root}")
 
 
 class ImportEvidence:

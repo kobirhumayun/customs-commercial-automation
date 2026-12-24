@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+
+from project.workflows.recovery_history import recovery_reason
+from project.workflows.write_evidence import BINDING
 
 
 def build_recovery_precheck(
@@ -19,10 +23,16 @@ def build_recovery_precheck(
     mail_move_status = str(phases.get("mail_moves", {}).get("status", ""))
 
     needs_recovery_gate = (
-        write_status == "uncertain_not_committed"
-        or print_status == "uncertain_incomplete"
-        or mail_move_status == "uncertain_incomplete"
+        write_status in ("prevalidating_targets", "prevalidated", "applying", "uncertain_not_committed")
+        or print_status in ("planned", "printing", "uncertain_incomplete")
+        or mail_move_status in ("moving", "uncertain_incomplete")
     )
+    root = Path(artifacts["run_root"]) if artifacts.get("run_root") else None
+    reason = recovery_reason(root) if root else None
+    bound = bool(root and (root / BINDING).exists())
+    dedicated = bound or run_status.get("workflow_id") == "import_btb_lc"
+    if bound:
+        needs_recovery_gate = bool(reason)
     can_attempt_recovery_assessment = all(
         (
             _is_present(core_files.get("run_metadata")),
@@ -67,14 +77,14 @@ def build_recovery_precheck(
                 "Write phase is marked committed, but the commit marker artifact is missing or empty.",
             )
         )
-    if print_status == "completed" and _directory_file_count(directories.get("print_markers")) == 0:
+    if not dedicated and print_status == "completed" and _directory_file_count(directories.get("print_markers")) == 0:
         contradictions.append(
             _issue(
                 "print_completed_without_markers",
                 "Print phase is marked completed, but no print markers were found.",
             )
         )
-    if mail_move_status == "completed" and _directory_file_count(directories.get("mail_move_markers")) == 0:
+    if not dedicated and mail_move_status == "completed" and _directory_file_count(directories.get("mail_move_markers")) == 0:
         contradictions.append(
             _issue(
                 "mail_moves_completed_without_markers",
@@ -101,7 +111,8 @@ def build_recovery_precheck(
     return {
         "run_id": run_status.get("run_id"),
         "workflow_id": run_status.get("workflow_id"),
-        "needs_recovery_gate": needs_recovery_gate,
+        "needs_recovery_gate": needs_recovery_gate or bool(reason),
+        "recovery_reason": reason,
         "can_attempt_recovery_assessment": can_attempt_recovery_assessment,
         "phase_statuses": {
             "write_phase_status": write_status,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 from dataclasses import replace
 import sys
 from datetime import UTC, datetime, timedelta
@@ -150,6 +151,7 @@ from project.workflows.workbook_readiness import summarize_workbook_readiness
 from project.workflows.workflow_summary import build_workflow_summary
 from project.workflows.workflow_handoff_export import build_workflow_handoff_export
 from project.workflows.write_evidence import LiveWriteEvidence
+from project.workflows.write_guard import assess_history, check_before_write, workbook_lock
 from project.workflows.write_execution import execute_live_write_batch
 from project.workflows.registry import WORKFLOW_REGISTRY, WorkflowDescriptor
 from project.workflows.validation import validate_run_snapshot
@@ -1487,7 +1489,10 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=[workflow_id.value for workflow_id in WORKFLOW_REGISTRY],
     )
     recover_run_parser.add_argument("--config", type=Path, required=True, help="Path to the local TOML config.")
-    recover_run_parser.add_argument("--run-id", required=True, help="Prior run id to assess for recovery.")
+    recovery_target = recover_run_parser.add_mutually_exclusive_group(required=True)
+    recovery_target.add_argument("--run-id", help="Prior run id to assess for recovery.")
+    recovery_target.add_argument("--scan-history", action="store_true",
+                                 help="Compare unresolved runs across all workflows for the configured workbook.")
     recover_run_parser.add_argument(
         "--workbook-json",
         type=Path,
@@ -1916,6 +1921,7 @@ def _handle_init_run(args: argparse.Namespace) -> int:
 
 
 def _handle_validate_run(args: argparse.Namespace) -> int:
+    locks = ExitStack()
     dashboard_provider = None
     report_output_json = None
     report_output_html = None
@@ -1935,6 +1941,34 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
         durable_batch = args.apply_live_writes and descriptor.workflow_id in {
             WorkflowId.EXPORT_LC_SC, WorkflowId.UD_IP_EXP, WorkflowId.BB_DASHBOARD_VERIFICATION,
         }
+        if args.apply_live_writes and not args.live_workbook:
+            raise ValueError("--apply-live-writes requires --live-workbook")
+        if args.apply_live_writes and not descriptor.write_capable:
+            raise ValueError("--apply-live-writes is supported only for write-capable workflows")
+        if args.recovery_run_id and not args.live_workbook:
+            raise ValueError("--recovery-run-id requires --live-workbook")
+        if args.apply_live_writes:
+            locked_path = _resolve_live_workbook_path(config)
+            locks.enter_context(workbook_lock(locked_path, config.run_artifact_root))
+        if args.recovery_run_id:
+            recovery_result = assess_recovery(
+                workflow_id=descriptor.workflow_id,
+                run_artifact_root=config.run_artifact_root,
+                backup_root=config.backup_root,
+                run_id=args.recovery_run_id,
+                workbook_snapshot=_load_workbook_snapshot(
+                    workbook_json=args.workbook_json,
+                    live_workbook=args.live_workbook,
+                    config=config,
+                ),
+                current_workbook_path=_resolve_live_workbook_path(config),
+            )
+            if args.apply_live_writes:
+                raise ValueError(
+                    f"Recovery gate for {args.recovery_run_id} returned {recovery_result.outcome}. "
+                    "A prior assessment cannot authorize a newly calculated batch. "
+                    f"Inspect the original plan at {config.run_artifact_root / descriptor.workflow_id.value / args.recovery_run_id}."
+                )
         initialized = initialize_workflow_run(
             descriptor=descriptor,
             config=config,
@@ -1999,49 +2033,40 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
                     else None
                 ),
             )
-        if args.apply_live_writes and not args.live_workbook:
-            raise ValueError("--apply-live-writes requires --live-workbook")
-        if args.apply_live_writes and not descriptor.write_capable:
-            raise ValueError("--apply-live-writes is supported only for write-capable workflows")
-        if args.recovery_run_id and not args.live_workbook:
-            raise ValueError("--recovery-run-id requires --live-workbook")
-        if args.recovery_run_id:
-            recovery_result = assess_recovery(
-                workflow_id=descriptor.workflow_id,
-                run_artifact_root=config.run_artifact_root,
-                backup_root=config.backup_root,
-                run_id=args.recovery_run_id,
-                workbook_snapshot=_load_workbook_snapshot(
-                    workbook_json=args.workbook_json,
-                    live_workbook=args.live_workbook,
-                    config=config,
-                ),
-                current_workbook_path=_resolve_live_workbook_path(config),
-            )
-            if args.apply_live_writes and recovery_result.outcome != "safe_reapply_staged_writes":
-                raise ValueError(
-                    f"Recovery gate for {args.recovery_run_id} returned {recovery_result.outcome}; live writes are blocked."
-                )
         if durable_batch:
             workbook_path = _resolve_live_workbook_path(config)
             evidence = LiveWriteEvidence(initialized.artifact_paths, workbook_path, validation_result)
             try:
                 evidence.prepare()
+                if validation_result.staged_write_plan:
+                    if workbook_path.resolve() != locked_path.resolve():
+                        raise ArtifactError(f"Workbook path changed during validation: {workbook_path}")
+                    check_before_write(paths=initialized.artifact_paths, workbook=workbook_path,
+                                       snapshot=workbook_snapshot, config_path=args.config)
                 validation_result = execute_live_write_batch(
                     validation_result=validation_result,
                     workbook_path=workbook_path,
                     operator_context=initialized.run_report.operator_context,
                     run_report_persistor=evidence.record_phase,
                     target_probe_persistor=evidence.record_probes,
+                    before_apply=lambda live: check_before_write(
+                        paths=initialized.artifact_paths, workbook=workbook_path, snapshot=live,
+                        config_path=args.config, repeat=True),
                 )
                 evidence.finish(validation_result)
             except ArtifactError as exc:
                 evidence.stop(exc)
                 raise
         elif args.apply_live_writes:
+            if validation_result.staged_write_plan:
+                check_before_write(paths=initialized.artifact_paths, workbook=locked_path,
+                                   snapshot=workbook_snapshot, config_path=args.config)
             validation_result = execute_live_write_batch(
                 validation_result=validation_result,
-                workbook_path=_resolve_live_workbook_path(config),
+                workbook_path=locked_path,
+                before_apply=lambda live: check_before_write(
+                    paths=initialized.artifact_paths, workbook=locked_path, snapshot=live,
+                    config_path=args.config, repeat=True),
                 operator_context=initialized.run_report.operator_context,
                 run_report_persistor=lambda report: write_run_metadata(
                     initialized.artifact_paths, to_jsonable(report)
@@ -2090,6 +2115,7 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 1
     finally:
+        locks.close()
         if dashboard_provider is not None:
             try:
                 dashboard_provider.close()
@@ -2113,6 +2139,8 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
             else 0
         ),
     }
+    if args.recovery_run_id:
+        payload["recovery_outcome"] = recovery_result.outcome
     if report_output_json is not None and report_output_html is not None:
         payload["verification_report_json"] = str(report_output_json)
         payload["verification_report_html"] = str(report_output_html)
@@ -2133,8 +2161,15 @@ def _handle_recover_run(args: argparse.Namespace) -> int:
             live_workbook=args.live_workbook,
             config=config,
         )
-        if workbook_snapshot is None:
+        if workbook_snapshot is None or (args.scan_history and not (args.live_workbook or args.workbook_json)):
             raise ValueError("Recovery assessment requires --workbook-json or --live-workbook")
+        if args.scan_history:
+            findings = assess_history(runs=config.run_artifact_root, backups=config.backup_root,
+                                      workbook=_resolve_live_workbook_path(config), snapshot=workbook_snapshot,
+                                      config_path=args.config)
+            print(pretty_json_dumps({"findings": findings, "blocks_write": any(
+                item["blocks_write"] for item in findings)}), end="")
+            return 0
         recovery_result = assess_recovery(
             workflow_id=descriptor.workflow_id,
             run_artifact_root=config.run_artifact_root,
@@ -2143,7 +2178,7 @@ def _handle_recover_run(args: argparse.Namespace) -> int:
             workbook_snapshot=workbook_snapshot,
             current_workbook_path=_resolve_live_workbook_path(config),
         )
-    except (ArtifactError, ConfigError, RulePackError, ValueError) as exc:
+    except (ArtifactError, ConfigError, OSError, RulePackError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
@@ -2156,6 +2191,7 @@ def _handle_recover_run(args: argparse.Namespace) -> int:
         "staged_write_plan_hash": recovery_result.staged_write_plan_hash,
         "target_probe_count": len(recovery_result.target_probes),
         "discrepancy_count": len(recovery_result.discrepancies),
+        "discrepancies": to_jsonable(recovery_result.discrepancies),
         "details": recovery_result.details,
     }
     print(pretty_json_dumps(payload), end="")
@@ -2912,6 +2948,7 @@ def _handle_run_import_btb_lc_file_picker(args: argparse.Namespace) -> int:
             workbook_path=args.workbook,
         )
         summary = run_import_btb_lc_file_picker(
+            config_path=args.config,
             input_path=args.input,
             output_directory=args.output,
             run_artifact_root=config.run_artifact_root if config else None,
@@ -3025,6 +3062,7 @@ def _handle_run_import_btb_lc_current(args: argparse.Namespace) -> int:
                 raise ValueError("--move-mails requires --live-mail-moves or --simulate-mail-moves")
 
         summary = run_import_btb_lc_current_full(
+            config_path=args.config,
             mail_snapshot=mail_snapshot,
             attachment_provider=attachment_provider,
             output_directory=args.output,

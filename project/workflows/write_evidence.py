@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from project.workflows.validation import ValidationBatchResult
 
 BINDING = "write_plan_binding.json"
+IDENTITY = "workbook_identity.json"
 
 
 def _read(path: Path) -> str:
@@ -46,11 +47,20 @@ def _require(condition: bool, path: Path, code: str = "missing_recovery_artifact
         raise EvidenceMismatch(path, code)
 
 
+def same_workbook(first: Path, second: Path) -> bool:
+    if first.resolve() == second.resolve():
+        return True
+    return first.is_file() and second.is_file() and first.samefile(second)
+
+
 def verify_binding(run: Path, workbook: Path, metadata: dict, plan: list) -> None:
     path = run / BINDING
     binding = _json(path)
     _require(isinstance(binding, dict) and binding.get("status") == "ready", path)
-    _require(binding.get("workbook_path") == str(workbook.resolve()), path)
+    owner = Path(binding.get("workbook_path") or "")
+    _require(owner.is_absolute() and same_workbook(owner, workbook), path)
+    if (run / IDENTITY).exists():
+        _require(_json(run / IDENTITY) == {"workbook_path": str(owner)}, run / IDENTITY)
     _require(binding.get("run_id") == metadata.get("run_id") == run.name, path)
     _require(binding.get("workflow_id") == metadata.get("workflow_id") == run.parent.name, path)
     _require(binding.get("operation_count") == len(plan), path)
@@ -76,6 +86,7 @@ class LiveWriteEvidence:
     def begin(paths: RunArtifactPaths, workbook: Path) -> None:
         path = paths.run_root / BINDING
         _require(not path.exists(), path)
+        write_json(paths.run_root / IDENTITY, {"workbook_path": str(workbook.resolve())})
         write_json(path, {"status": "preparing", "workbook_path": str(workbook.resolve())})
 
     def __init__(self, paths: RunArtifactPaths, workbook: Path, batch: ValidationBatchResult):

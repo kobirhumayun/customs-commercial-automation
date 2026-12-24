@@ -260,6 +260,15 @@ Workbook-level or row-level aggregate probes are not sufficient to classify part
 7. `committed` is terminal for workbook-write phase; only print/mail-move phases may continue/resume.
 
 ### Recovery Decision Matrix (shared, normative)
+
+For a read-only comparison use `uv run customs-automation recover-run export_lc_sc --config config.toml --live-workbook --scan-history` with the applicable workflow and configuration. For a single assessment replace `--scan-history` with `--run-id RUN_ID` and select that run's workflow. A manifest supplied via `--workbook-json` replaces `--live-workbook` for fixture comparisons. Both commands only report findings. Supplying `--recovery-run-id` during validation cannot authorize a fresh live write.
+
+All four workflow owners participate in the same write gate. Any unresolved run tied to the same workbook blocks a fresh write, even when manual assessment recommends resuming or reapplying the original plan. Report legacy candidates without demonstrable workbook identity as warnings. Do not guess ownership. Check again inside an exclusive OS lock before mutation. The lock file can remain after exit. Only a held lock indicates contention and the OS releases it on process termination. The lock coordinates participating writers and does not replace Excel prevalidation.
+
+Phase 6D compares prior runs read-only before a new write. Inspect every workflow directory under the selected run root, without a date window or listing limit. Match the resolved workbook path (including Windows case and existing file aliases), never the workbook bytes, basename or workflow year alone. Prefer the live plan binding and use an absolute session preflight path for older runs. An unbound history cannot establish workbook identity from a backup hash. Separate state roots are independent histories. Keep configured aliases on the same state and backup roots.
+
+Review every matching unresolved run independently, including interrupted prevalidation, a published nonempty plan without a result, unfinished applicable downstream work and contradictory markers. Finished BB writes have no downstream phases. File Picker has neither printing nor transport. A verified empty batch alone does not require workbook recovery. Preserve the original evidence and use `recover-run` for read-only target assessment. A recommendation applies only to that run. It never authorizes a newly allocated batch. A successful newer run does not clear an earlier interruption.
+
 This section defines the mandatory recovery contract when a prior run is uncertain/incomplete and a new write-capable run attempts to start.
 
 #### Required artifacts

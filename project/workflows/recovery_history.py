@@ -1,0 +1,158 @@
+"""Read-only classification of prior workbook writes, independent of listing limits."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from project.exceptions import ArtifactError
+from project.models import MailMovePhaseStatus, PrintPhaseStatus, WorkflowId
+from project.utils.hashing import canonical_json_hash, sha256_hex_text
+from project.utils.ids import build_mail_move_operation_id, build_print_completion_marker_id, build_print_group_id
+from project.workflows.write_evidence import BINDING, IDENTITY, verify_binding
+
+EVIDENCE_ERRORS = (ArtifactError, OSError, ValueError, TypeError, KeyError, AttributeError)
+
+
+def read(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ArtifactError(f"Missing or invalid recovery evidence at {path}") from exc
+
+
+def workbook_owner(root: Path) -> Path | None:
+    for filename in (IDENTITY, BINDING, "run_metadata.json"):
+        try:
+            record = read(root / filename)
+            if filename == "run_metadata.json":
+                record = record.get("workbook_session_preflight") or {}
+            name = record.get("workbook_path")
+            if name and Path(name).is_absolute():
+                return Path(name)
+        except EVIDENCE_ERRORS:
+            continue
+    return None
+
+
+def downstream_pending(root: Path, meta: dict) -> bool:
+    """Check the existing plans and markers without acknowledging or executing anything."""
+    workflow = WorkflowId(root.parent.name)
+    printing = meta.get("print_phase_status")
+    moving = meta.get("mail_move_phase_status")
+    if printing not in PrintPhaseStatus or moving not in MailMovePhaseStatus:
+        raise ArtifactError(f"Unknown downstream phase at {root}")
+    if workflow == WorkflowId.BB_DASHBOARD_VERIFICATION:
+        return False
+    if workflow == WorkflowId.IMPORT_BTB_LC:
+        from project.workflows.import_btb_lc.evidence import verify_move_evidence
+
+        verify_move_evidence(root, meta)
+        if meta["launcher_path"] == "current_full" and moving == "not_started" and not meta.get("completed_at_utc"):
+            return meta.get("mail_moves_requested", True) and any(
+                u.get("eligible_for_mail_move") for u in read(root / "import_validation.json")["mail_outcomes"])
+        return False
+
+    units = [json.loads(line) for line in (root / "mail_outcomes.jsonl").read_text(
+        encoding="utf-8").splitlines() if line.strip()]
+    if {u["mail_id"] for u in units} != set(meta["mail_iteration_order"]):
+        raise ArtifactError(f"Inconsistent mail outcomes at {root}")
+    order = meta.get("print_group_order", [])
+    print_dir = root / "print_markers"
+    move_dir = root / "mail_move_markers"
+    pending = printing in ("printing", "uncertain_incomplete", "hard_blocked") or bool(order and printing == "planned")
+    if order or any(print_dir.glob("*.json")):
+        from project.workflows.print_execution import _check_existing_marker
+        from project.workflows.print_planning import load_print_batches
+
+        batches = load_print_batches(run_artifact_root=root.parent.parent, workflow_id=workflow, run_id=root.name)
+        if (order != [b.print_group_id for b in batches]
+                or any(path.stem not in order for path in print_dir.glob("*.json"))):
+            raise ArtifactError(f"Conflicting print groups at {root}")
+        for i, batch in enumerate(batches):
+            path = print_dir / f"{batch.print_group_id}.json"
+            if (batch.run_id != root.name or batch.print_group_index != i
+                    or batch.document_path_hashes != [sha256_hex_text(name) for name in batch.document_paths]
+                    or batch.print_group_id != build_print_group_id(root.name, batch.mail_id, i)
+                    or batch.completion_marker_id != build_print_completion_marker_id(
+                        root.name, batch.mail_id, i, batch.document_path_hashes)):
+                raise ArtifactError(f"Invalid print plan identity at {root}")
+            status, marker = _check_existing_marker(path, batch)
+            if (status == "mismatch" or printing == "completed" and status != "matched"
+                    or status == "matched" and marker.get("printed_document_path_hashes") != batch.document_path_hashes
+                    or marker and (marker.get("document_path_hashes") != batch.document_path_hashes
+                                   or marker.get("print_group_id") != batch.print_group_id
+                                   or marker.get("run_id") != root.name or marker.get("mail_id") != batch.mail_id)):
+                raise ArtifactError(f"Conflicting print evidence at {path}")
+            pending |= status != "matched"
+    elif printing in ("not_started", "planned"):
+        pending |= any(u.get("eligible_for_print") for u in units)
+
+    source = meta.get("resolved_source_folder_entry_id")
+    destination = meta.get("resolved_destination_folder_entry_id")
+    expected = set()
+    for unit in units:
+        if not (unit.get("eligible_for_mail_move") or unit.get("mail_move_operation_id")
+                or unit.get("processing_status") == "moved"):
+            continue
+        entry = unit["source_entry_id"]
+        identity = build_mail_move_operation_id(root.name, entry, destination)
+        expected.add(identity)
+        path = move_dir / f"{identity}.json"
+        if not path.exists() and moving in ("not_started", "hard_blocked") and unit.get("processing_status") != "moved":
+            pending = True
+            continue
+        marker = read(path)
+        receipt = marker.get("move_execution_receipt") or {}
+        if (marker.get("mail_move_operation_id") != identity or marker.get("entry_id") != entry
+                or marker.get("run_id") != root.name or marker.get("move_status") != "moved"
+                or unit.get("mail_move_operation_id") not in (None, identity)
+                or marker.get("destination_folder") != destination or marker.get("source_folder") != source
+                or marker.get("mail_id") != unit["mail_id"] or not marker.get("moved_at_utc")
+                or receipt.get("entry_id") != entry or receipt.get("acknowledged_destination_folder") != destination):
+            raise ArtifactError(f"Unconfirmed mail delivery at {path}")
+    if any(path.stem not in expected for path in move_dir.glob("*.json")):
+        raise ArtifactError(f"Unexpected mail receipt at {move_dir}")
+    return pending or moving in ("moving", "uncertain_incomplete", "hard_blocked")
+
+
+def recovery_reason(root: Path) -> str | None:
+    """Return a diagnostic only for unresolved work or contradictory evidence."""
+    try:
+        meta = read(root / "run_metadata.json")
+        write = meta.get("write_phase_status")
+        moving = meta.get("mail_move_phase_status")
+        printing = meta.get("print_phase_status")
+        if write in ("prevalidating_targets", "prevalidated", "applying", "uncertain_not_committed"):
+            return write
+        if moving in ("moving", "uncertain_incomplete") or printing in ("printing", "uncertain_incomplete"):
+            return "interrupted downstream work"
+        marker = root / "write_commit_marker.json"
+        if write == "hard_blocked_no_write" and (not marker.exists() or not marker.stat().st_size):
+            return None
+        if not (root / BINDING).exists():
+            if (root / IDENTITY).exists():
+                return f"Missing binding at {root / BINDING}"
+            if meta.get("launcher_path") and meta.get("run_start_backup_hash"):
+                return "missing Import binding"
+            if printing == "planned" or (write == "committed" and root.parent.name not in (
+                    WorkflowId.BB_DASHBOARD_VERIFICATION, WorkflowId.IMPORT_BTB_LC)
+                    and (moving != "completed" or printing != "completed")):
+                return "unfinished legacy phases"
+            return None
+        plan = read(root / "staged_write_plan.json")
+        if not isinstance(plan, list) or canonical_json_hash(plan) != meta["staged_write_plan_hash"]:
+            return f"Invalid staged plan at {root}"
+        owner = workbook_owner(root)
+        if not owner:
+            return f"Missing workbook identity at {root}"
+        verify_binding(root, owner, meta, plan)
+        if write == "not_started" and plan:
+            return "published plan without a confirmed write"
+        if write not in ("committed", "not_started"):
+            return f"unknown write state at {root}"
+        if downstream_pending(root, meta):
+            return "unfinished downstream work"
+    except EVIDENCE_ERRORS as exc:
+        return f"Invalid recovery evidence at {root}: {exc}"
+    return None

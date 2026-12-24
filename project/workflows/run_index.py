@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from project.models import WorkflowId
+from project.workflows.recovery_history import EVIDENCE_ERRORS, recovery_reason
 from project.workflows.duplicate_handling import classify_write_disposition, summarize_duplicate_decision_reasons
 
 
@@ -39,18 +40,33 @@ def list_workflow_runs(
     }
 
 
+def unresolved_runs(run_artifact_root: Path, workflow_id: WorkflowId, exclude: Path | None = None):
+    """Enumerate independently of report limits and run age."""
+    folder = run_artifact_root / workflow_id.value
+    if folder.exists():
+        for run in sorted(folder.iterdir()):
+            if run.is_dir() and (exclude is None or run.resolve() != exclude.resolve()):
+                reason = recovery_reason(run)
+                if reason:
+                    yield run, reason
+
+
 def list_recovery_candidates(
     *,
     run_artifact_root: Path,
     workflow_id: WorkflowId,
     limit: int = 10,
 ) -> dict[str, Any]:
-    payload = list_workflow_runs(
-        run_artifact_root=run_artifact_root,
-        workflow_id=workflow_id,
-        limit=max(limit, 1_000_000),
-    )
-    candidates = [run for run in payload["runs"] if _is_recovery_candidate(run)]
+    if limit <= 0:
+        raise ValueError("Run listing limit must be greater than zero.")
+    candidates = []
+    for root, reason in unresolved_runs(run_artifact_root, workflow_id):
+        try:
+            item = _load_run_index_entry(root)
+        except EVIDENCE_ERRORS as exc:
+            item = {"run_root": str(root), "metadata_status": "error", "metadata_error": str(exc)}
+        candidates.append({**item, "run_id": root.name, "recovery_reason": reason})
+    candidates.sort(key=_run_index_sort_key, reverse=True)
     candidates = candidates[:limit]
     return {
         "workflow_id": workflow_id.value,
@@ -278,30 +294,6 @@ def _summarize_mail_outcomes(path: Path) -> dict[str, Any]:
             "mixed_duplicate_and_new_mail_count": mixed_duplicate_and_new_mail_count,
         },
     }
-
-
-def _is_recovery_candidate(item: dict[str, Any]) -> bool:
-    if item.get("metadata_status") != "ready":
-        return False
-    write_phase_status = str(item.get("write_phase_status") or "")
-    print_phase_status = str(item.get("print_phase_status") or "")
-    mail_move_phase_status = str(item.get("mail_move_phase_status") or "")
-    return (
-        write_phase_status in {
-            "prevalidating_targets",
-            "prevalidated",
-            "applying",
-            "uncertain_not_committed",
-        }
-        or print_phase_status in {
-            "printing",
-            "uncertain_incomplete",
-        }
-        or mail_move_phase_status in {
-            "moving",
-            "uncertain_incomplete",
-        }
-    )
 
 
 def _count_jsonl_records(path: Path) -> int:
