@@ -62,6 +62,8 @@ uv run python -m project report-run-status export_lc_sc --config "D:\customs-aut
 
 This status summary should include consistency signals for historical metadata gaps, such as a terminal-success run whose phase statuses reached completion before `completed_at_utc` was persisted in older builds.
 
+Phase 6E records BB completion once both refreshed reports have been published and the batch either committed or finished validation with no staged operations. A pending write, failed save or failed report publication leaves the timestamp unset. Opening the browser is independent of completion. BB has no print or move phase. Import never prints and only Current Full can move mail. Preserve the stored phase values. A planned print with outstanding groups remains incomplete. A finished duplicate-only run needs no workbook commit. Historical missing timestamps remain visible.
+
 ### Operator setup helper: ERP download debugging
 When the live ERP report page requires form input and export/download interaction rather than exposing a stable HTML table, operators may use the read-only debug command below to capture selectors and output artifacts:
 

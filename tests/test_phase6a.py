@@ -215,7 +215,7 @@ class WorkflowBaseline(unittest.TestCase):
     def test_bb_diagnostic_write_and_report(self):
         run, meta, outcomes, _ = self.shared(BB)
         self.assertEqual(meta["summary"], {"pass": 2, "hard_block": 1, "warning": 0})
-        self.assertIsNone(meta["completed_at_utc"])
+        self.assertTrue(meta["completed_at_utc"])
         self.assertEqual((meta["print_phase_status"], meta["mail_move_phase_status"]),
                          ("not_started", "not_started"))
         report = read(run / "bb_dashboard_verification_report.json")
@@ -463,7 +463,7 @@ class WorkflowBaseline(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_historical_index_and_retention_classification(self):
-        # H-05: preserve the observed misclassification until the retention change is approved.
+        # Phase 6E protects outstanding print work and abandoned prevalidation with their backups.
         for key, meta in read(FIXTURES / "historical_metadata.json").items():
             with self.subTest(workflow=key):
                 workflow = WorkflowId(key)
@@ -483,10 +483,10 @@ class WorkflowBaseline(unittest.TestCase):
                     backup_root=self.root / "backups", report_root=self.root / "reports",
                     older_than_days=90, now_utc=datetime(2026, 1, 1, tzinfo=UTC),
                 )
-                self.assertEqual([r["reason"] for r in report["stale_runs"]],
-                                 ["old_terminal_run_artifact"] if workflow == EXPORT else [])
-                self.assertEqual([r["reason"] for r in report["stale_backups"]],
-                                 ["backup_for_stale_run" if workflow == EXPORT else "orphan_or_untracked_old_backup"])
+                self.assertEqual(report["stale_runs"], [])
+                self.assertEqual(report["stale_backups"], [])
+                self.assertEqual([r["run_id"] for r in report["protected_runs"]], [run.name])
+                self.assertEqual([r["reason"] for r in report["protected_backups"]], ["backup_for_protected_run"])
                 self.assertEqual(read(run / "run_metadata.json"), meta)
                 self.assertTrue((backup / "master_workbook_backup.xlsx").is_file())
 
@@ -522,6 +522,7 @@ class WorkflowBaseline(unittest.TestCase):
         self.assertEqual(result["committed_write_operations"], 0)
         self.assertEqual(result["write_phase_status"], "not_started")
         self.assertEqual(read(Path(result["verification_report_json"]))["family_count"], 0)
+        self.assertTrue(read(Path(result["artifact_root"]) / "run_metadata.json")["completed_at_utc"])
         browser.assert_called_once()
 
     def test_legacy_import_report_is_renderable_but_outside_shared_index(self):

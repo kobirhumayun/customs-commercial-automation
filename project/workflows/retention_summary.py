@@ -25,6 +25,8 @@ def build_retention_summary(
     return {
         "workflow_id": workflow_id.value,
         "older_than_days": older_than_days,
+        "minimum_preservation_days": retention_report["minimum_preservation_days"],
+        "informational_only": True,
         "retention_report": retention_report,
         "summary_counts": dict(retention_report["summary_counts"]),
     }

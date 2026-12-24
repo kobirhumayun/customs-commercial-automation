@@ -66,6 +66,9 @@ For every JSON/marker artifact write:
 Partial/truncated files are invalid artifacts and must trigger hard-block during recovery.
 
 ## 5) Retention policy
+- The CLI and dashboards report age from 30 days by default, inclusive. This is an informational threshold. Show the 90-day minimum separately. Reaching either threshold never authorizes removal or archival.
+- Resolve ownership by workflow and run directory before applying age filters. Keep unresolved, incomplete and unverified runs together with their backups for investigation. Only a backup without any matching run or historical report is unmatched.
+- Inspection must not create missing directories, repair metadata, or derive a completion timestamp from file times. Legacy Import consolidated reports provide historical context with unknown recovery readiness.
 - Keep all run artifacts for at least 90 days.
 - Never purge runs with terminal state `uncertain_not_committed` or unresolved hard-block recovery flags.
 - Purge jobs must emit a deletion audit log containing run id, workflow id, and deleted paths.

@@ -4,6 +4,8 @@ Reference: `v0.1.0` (`695d7bd162408255d397d010fed10b8dba083a8b`). This records o
 
 ## Reproduce the comparison
 
+**Phase 6E compatibility note.** The historical BB and retention observations below describe the release tag. The active comparison now checks the completion timestamp for committed and validated no-op BB runs and protects the planned print and prevalidated backup fixtures. The reporting threshold remains 30 days. Run the fixed-clock and read-only inspection checks with `uv run --isolated --frozen python -B -m unittest tests.test_phase6e`.
+
 **Phase 6C compatibility note.** The historical Import gaps below describe the tag. Phase 6A now checks the independent backup, staged plan, commit evidence and canonical reports against the same business fixtures. Run the additional Import interruption and lineage tests with `uv run --isolated --frozen python -B -m unittest tests.test_phase6c`.
 
 **Phase 6B compatibility note.** The original save-time expectation below describes the tag. On the Phase 6B branch, the shared save callback instead verifies the full plan, canonical hash, operation identifiers and cell count before save. When replaying against the tag use the original Phase 6A test revision. The ordered cell fixtures and business expectations are unchanged. Run the additional durability cases with `uv run --isolated --frozen python -B -m unittest tests.test_phase6b`.

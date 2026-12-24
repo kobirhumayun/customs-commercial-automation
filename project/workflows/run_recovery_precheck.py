@@ -28,7 +28,8 @@ def build_recovery_precheck(
         or mail_move_status in ("moving", "uncertain_incomplete")
     )
     root = Path(artifacts["run_root"]) if artifacts.get("run_root") else None
-    reason = recovery_reason(root) if root else None
+    completion = run_status.get("completion")
+    reason = completion["recovery_reason"] if completion else (recovery_reason(root) if root else None)
     bound = bool(root and (root / BINDING).exists())
     dedicated = bound or run_status.get("workflow_id") == "import_btb_lc"
     if bound:
@@ -54,14 +55,15 @@ def build_recovery_precheck(
                 "Staged write plan is missing or empty; recovery cannot compare expected workbook targets.",
             )
         )
-    if not _is_present(backup_artifacts.get("backup_workbook")):
+    backup_applicable = (backup_artifacts.get("backup_workbook") or {}).get("status") != "inapplicable"
+    if backup_applicable and not _is_present(backup_artifacts.get("backup_workbook")):
         missing_prerequisites.append(
             _issue(
                 "missing_backup_workbook",
                 "Backup workbook artifact is missing; recovery cannot verify the original run-start baseline.",
             )
         )
-    if not _is_present(backup_artifacts.get("backup_hash")):
+    if backup_applicable and not _is_present(backup_artifacts.get("backup_hash")):
         missing_prerequisites.append(
             _issue(
                 "missing_backup_hash",
@@ -110,6 +112,7 @@ def build_recovery_precheck(
 
     return {
         "run_id": run_status.get("run_id"),
+        "completion": completion,
         "workflow_id": run_status.get("workflow_id"),
         "needs_recovery_gate": needs_recovery_gate or bool(reason),
         "recovery_reason": reason,
@@ -129,7 +132,8 @@ def build_recovery_precheck(
 def _is_present(summary: object) -> bool:
     if not isinstance(summary, dict):
         return False
-    return bool(summary.get("exists")) and bool(summary.get("nonempty"))
+    # Presence permits assessment. Integrity is checked by assess_recovery.
+    return bool(summary.get("exists")) and bool(summary.get("nonempty")) and summary.get("status") != "inapplicable"
 
 
 def _directory_file_count(summary: object) -> int:

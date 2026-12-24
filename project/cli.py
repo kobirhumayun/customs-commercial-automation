@@ -124,6 +124,7 @@ from project.workflows.print_planning import (
 )
 from project.workflows.run_artifact_reporting import summarize_run_artifacts
 from project.workflows.run_index import list_recovery_candidates, list_workflow_runs
+from project.workflows.import_history import historical_imports
 from project.workflows.run_handoff_index import list_run_handoffs
 from project.workflows.workflow_handoff_index import list_workflow_handoffs
 from project.workflows.operator_queue import build_operator_queue
@@ -1308,7 +1309,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--older-than-days",
         type=int,
         default=30,
-        help="Minimum age in whole days before an artifact is reported as stale. Defaults to 30.",
+        help="Informational age threshold in days (default 30). Preserve artifacts for at least 90 days.",
     )
     report_retention_candidates_parser.add_argument(
         "--set",
@@ -1341,7 +1342,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--older-than-days",
         type=int,
         default=30,
-        help="Minimum age in whole days before an artifact is reported as stale. Defaults to 30.",
+        help="Informational age threshold in days (default 30). Preserve artifacts for at least 90 days.",
     )
     export_retention_summary_parser.add_argument(
         "--set",
@@ -1419,7 +1420,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--retention-days",
         type=int,
         default=30,
-        help="Retention threshold in days for the dashboard section. Defaults to 30.",
+        help="Informational age threshold in days (default 30). Preserve artifacts for at least 90 days.",
     )
     export_dashboard_markdown_parser.add_argument(
         "--set",
@@ -1470,7 +1471,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--retention-days",
         type=int,
         default=30,
-        help="Retention threshold in days for the dashboard section. Defaults to 30.",
+        help="Informational age threshold in days (default 30). Preserve artifacts for at least 90 days.",
     )
     export_dashboard_html_parser.add_argument(
         "--set",
@@ -2098,6 +2099,13 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
                 report_payload=dashboard_result.report_payload,
                 report_html=dashboard_result.report_html,
             )
+            report = validation_result.run_report
+            confirmed = dashboard_result.report_payload["workbook_write"]["commit_confirmed"]
+            no_op = report.write_phase_status == "not_started" and not validation_result.staged_write_plan
+            if report.completed_at_utc is None and (confirmed or no_op):
+                report = replace(report, completed_at_utc=utc_timestamp())
+                write_run_metadata(initialized.artifact_paths, to_jsonable(report))
+                validation_result = replace(validation_result, run_report=report)
             try:
                 open_bb_dashboard_verification_report_in_browser(html_path=report_output_html)
             except Exception as exc:
@@ -2152,6 +2160,7 @@ def _handle_recover_run(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -2214,6 +2223,7 @@ def _handle_plan_print(args: argparse.Namespace) -> int:
             run_id=args.run_id,
         )
         artifact_paths = _resolve_run_artifact_paths(
+            create=True,
             run_artifact_root=config.run_artifact_root,
             backup_root=config.backup_root,
             workflow_id=descriptor.workflow_id.value,
@@ -2326,6 +2336,7 @@ def _handle_generate_print_annotation_html(args: argparse.Namespace) -> int:
                 "Print-annotation checklist generation requires --workbook-json or --live-workbook."
             )
         artifact_paths = _resolve_run_artifact_paths(
+            create=True,
             run_artifact_root=config.run_artifact_root,
             backup_root=config.backup_root,
             workflow_id=descriptor.workflow_id.value,
@@ -2468,6 +2479,7 @@ def _handle_execute_print(args: argparse.Namespace) -> int:
             run_id=args.run_id,
         )
         artifact_paths = _resolve_run_artifact_paths(
+            create=True,
             run_artifact_root=config.run_artifact_root,
             backup_root=config.backup_root,
             workflow_id=descriptor.workflow_id.value,
@@ -2531,6 +2543,7 @@ def _handle_acknowledge_partial_print(args: argparse.Namespace) -> int:
             run_id=args.run_id,
         )
         artifact_paths = _resolve_run_artifact_paths(
+            create=True,
             run_artifact_root=config.run_artifact_root,
             backup_root=config.backup_root,
             workflow_id=descriptor.workflow_id.value,
@@ -2790,6 +2803,7 @@ def _handle_execute_mail_moves(args: argparse.Namespace) -> int:
             run_id=args.run_id,
         )
         artifact_paths = _resolve_run_artifact_paths(
+            create=True,
             run_artifact_root=config.run_artifact_root,
             backup_root=config.backup_root,
             workflow_id=descriptor.workflow_id.value,
@@ -3451,6 +3465,7 @@ def _handle_prepare_document_verification(args: argparse.Namespace) -> int:
             run_id=args.run_id,
         )
         artifact_paths = _resolve_run_artifact_paths(
+            create=True,
             run_artifact_root=config.run_artifact_root,
             backup_root=config.backup_root,
             workflow_id=descriptor.workflow_id.value,
@@ -3490,6 +3505,7 @@ def _handle_acknowledge_document_verification(args: argparse.Namespace) -> int:
             overrides=_parse_overrides(args.overrides),
         )
         artifact_paths = _resolve_run_artifact_paths(
+            create=True,
             run_artifact_root=config.run_artifact_root,
             backup_root=config.backup_root,
             workflow_id=descriptor.workflow_id.value,
@@ -3522,6 +3538,7 @@ def _handle_report_manual_verification(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3550,14 +3567,42 @@ def _handle_report_manual_verification(args: argparse.Namespace) -> int:
     return 0
 
 
+def _report_historical_import(args, config) -> bool:
+    if args.workflow_id != WorkflowId.IMPORT_BTB_LC or (
+            config.run_artifact_root / args.workflow_id / args.run_id).is_dir():
+        return False
+    entry = historical_imports(config.report_root, config.run_artifact_root).get(args.run_id)
+    if not entry:
+        return False
+    precheck = {"recovery_readiness": "unknown", "can_attempt_recovery_assessment": False,
+                "reason": "Only historical Import reports are available. Independent recovery evidence is missing."}
+    payload = {**entry, "precheck": precheck, "artifacts": {"historical_reports": entry["report_paths"]}}
+    if args.command == "explain-run-failure":
+        payload.update(overall_status="historical_evidence_only", next_steps=[precheck["reason"]])
+    if args.command in ("export-run-summary", "export-run-handoff"):
+        handoff = args.command == "export-run-handoff"
+        default = _default_run_handoff_output_path if handoff else _default_run_summary_output_path
+        path = args.output_json or default(report_root=config.report_root, workflow_id=args.workflow_id,
+                                          run_id=args.run_id)
+        summary = {**payload, "generated_at_utc": utc_timestamp(), "run_status": entry, "recovery_precheck": precheck}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, {**payload, "run_summary": summary} if handoff else summary)
+        payload["output_json"] = str(path)
+    print(pretty_json_dumps(payload), end="")
+    return True
+
+
 def _handle_report_run_status(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
         )
+        if _report_historical_import(args, config):
+            return 0
         run_report, mail_outcomes, staged_write_plan = load_print_planning_bundle(
             run_artifact_root=config.run_artifact_root,
             workflow_id=descriptor.workflow_id,
@@ -3587,10 +3632,13 @@ def _handle_explain_run_failure(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
         )
+        if _report_historical_import(args, config):
+            return 0
         run_report, mail_outcomes, staged_write_plan = load_print_planning_bundle(
             run_artifact_root=config.run_artifact_root,
             workflow_id=descriptor.workflow_id,
@@ -3620,11 +3668,13 @@ def _handle_list_runs(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
         )
         payload = list_workflow_runs(
+            report_root=config.report_root,
             run_artifact_root=config.run_artifact_root,
             workflow_id=descriptor.workflow_id,
             limit=args.limit,
@@ -3641,10 +3691,13 @@ def _handle_report_run_artifacts(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
         )
+        if _report_historical_import(args, config):
+            return 0
         artifact_paths = _resolve_run_artifact_paths(
             run_artifact_root=config.run_artifact_root,
             backup_root=config.backup_root,
@@ -3668,6 +3721,7 @@ def _handle_report_print_markers(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3697,6 +3751,7 @@ def _handle_report_mail_move_markers(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3726,6 +3781,7 @@ def _handle_report_transport_execution(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3762,10 +3818,13 @@ def _handle_report_recovery_precheck(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
         )
+        if _report_historical_import(args, config):
+            return 0
         run_report, mail_outcomes, staged_write_plan = load_print_planning_bundle(
             run_artifact_root=config.run_artifact_root,
             workflow_id=descriptor.workflow_id,
@@ -3806,6 +3865,7 @@ def _handle_list_recovery_candidates(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3827,6 +3887,7 @@ def _handle_list_run_handoffs(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3848,6 +3909,7 @@ def _handle_list_workflow_handoffs(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3868,6 +3930,7 @@ def _handle_report_operator_queue(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3889,11 +3952,13 @@ def _handle_export_workflow_summary(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
         )
         payload = build_workflow_summary(
+            report_root=config.report_root,
             run_artifact_root=config.run_artifact_root,
             workflow_id=descriptor.workflow_id,
             recent_limit=args.recent_limit,
@@ -3927,6 +3992,7 @@ def _handle_export_workflow_handoff(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3970,10 +4036,13 @@ def _handle_export_run_summary(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
         )
+        if _report_historical_import(args, config):
+            return 0
         run_report, mail_outcomes, staged_write_plan = load_print_planning_bundle(
             run_artifact_root=config.run_artifact_root,
             workflow_id=descriptor.workflow_id,
@@ -4021,10 +4090,13 @@ def _handle_export_run_handoff(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
         )
+        if _report_historical_import(args, config):
+            return 0
         run_report, mail_outcomes, staged_write_plan = load_print_planning_bundle(
             run_artifact_root=config.run_artifact_root,
             workflow_id=descriptor.workflow_id,
@@ -4072,6 +4144,7 @@ def _handle_export_recovery_packet(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -4110,6 +4183,7 @@ def _handle_report_retention_candidates(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -4133,6 +4207,7 @@ def _handle_export_retention_summary(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -4159,9 +4234,10 @@ def _handle_export_retention_summary(args: argparse.Namespace) -> int:
             {
                 "workflow_id": descriptor.workflow_id.value,
                 "output_json": str(output_path),
-                "stale_run_count": payload["summary_counts"]["stale_run_count"],
-                "stale_backup_count": payload["summary_counts"]["stale_backup_count"],
-                "stale_report_count": payload["summary_counts"]["stale_report_count"],
+                **payload["summary_counts"],
+                "older_than_days": payload["older_than_days"],
+                "minimum_preservation_days": payload["minimum_preservation_days"],
+                "informational_only": True,
             }
         ),
         end="",
@@ -4173,6 +4249,7 @@ def _handle_export_summary_catalog(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -4209,6 +4286,7 @@ def _handle_export_dashboard_markdown(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -4249,6 +4327,7 @@ def _handle_export_dashboard_html(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -4670,10 +4749,12 @@ def _build_cli_dashboard_browser_discrepancy(
     )
 
 
-def _resolve_run_artifact_paths(*, run_artifact_root: Path, backup_root: Path, workflow_id: str, run_id: str):
+def _resolve_run_artifact_paths(*, run_artifact_root: Path, backup_root: Path, workflow_id: str, run_id: str,
+                                create: bool = False):
     from project.storage import create_run_artifact_layout
 
     return create_run_artifact_layout(
+        create=create,
         run_artifact_root=run_artifact_root,
         backup_root=backup_root,
         workflow_id=workflow_id,
