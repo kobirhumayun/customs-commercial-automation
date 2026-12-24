@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from project.config import load_workflow_config
+from project.reporting.execution import publish_execution
 from project.documents import (
     extract_saved_document_raw_report,
     JsonManifestSavedDocumentAnalysisProvider,
@@ -2057,6 +2058,7 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
                 evidence.finish(validation_result)
             except ArtifactError as exc:
                 evidence.stop(exc)
+                publish_execution(initialized.artifact_paths)
                 raise
         elif args.apply_live_writes:
             if validation_result.staged_write_plan:
@@ -2090,9 +2092,12 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
             write_staged_write_plan(paths, to_jsonable(validation_result.staged_write_plan))
             write_target_probes(paths, to_jsonable(validation_result.target_probes))
             write_commit_marker(paths, to_jsonable(validation_result.commit_marker))
+        execution_summary = publish_execution(initialized.artifact_paths)
+        browser_opened = None
         if descriptor.workflow_id == WorkflowId.BB_DASHBOARD_VERIFICATION:
             dashboard_result = refresh_bb_dashboard_verification_report(
                 result=dashboard_result, validation_result=validation_result,
+                execution_summary=execution_summary,
             )
             report_output_json, report_output_html = persist_bb_dashboard_verification_report(
                 run_root=initialized.artifact_paths.run_root,
@@ -2108,7 +2113,9 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
                 validation_result = replace(validation_result, run_report=report)
             try:
                 open_bb_dashboard_verification_report_in_browser(html_path=report_output_html)
+                browser_opened = True
             except Exception as exc:
+                browser_opened = False
                 append_discrepancy(
                     initialized.artifact_paths,
                     to_jsonable(
@@ -2132,6 +2139,7 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
 
     payload = {
         "run_id": validation_result.run_report.run_id,
+        "execution_summary": execution_summary,
         "workflow_id": validation_result.run_report.workflow_id.value,
         "rule_pack_id": validation_result.run_report.rule_pack_id,
         "rule_pack_version": validation_result.run_report.rule_pack_version,
@@ -2150,6 +2158,7 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
     if args.recovery_run_id:
         payload["recovery_outcome"] = recovery_result.outcome
     if report_output_json is not None and report_output_html is not None:
+        payload["html_report_opened"] = browser_opened
         payload["verification_report_json"] = str(report_output_json)
         payload["verification_report_html"] = str(report_output_html)
     print(pretty_json_dumps(payload), end="")
@@ -2275,6 +2284,7 @@ def _handle_plan_print(args: argparse.Namespace) -> int:
 
     payload = {
         "run_id": planning_result.run_report.run_id,
+        "execution_summary": publish_execution(artifact_paths),
         "workflow_id": planning_result.run_report.workflow_id.value,
         "print_phase_status": planning_result.run_report.print_phase_status.value,
         "print_group_order": planning_result.run_report.print_group_order,
@@ -2403,6 +2413,7 @@ def _handle_generate_print_annotation_html(args: argparse.Namespace) -> int:
                     )
                 ),
             )
+            publish_execution(artifact_paths)
         print(str(exc), file=sys.stderr)
         return 1
     except (ArtifactError, ConfigError, RulePackError, ValueError) as exc:
@@ -2422,6 +2433,7 @@ def _handle_generate_print_annotation_html(args: argparse.Namespace) -> int:
                     )
                 ),
             )
+            publish_execution(artifact_paths)
         print(str(exc), file=sys.stderr)
         return 1
 
@@ -2430,6 +2442,7 @@ def _handle_generate_print_annotation_html(args: argparse.Namespace) -> int:
         "workflow_id": updated_run_report.workflow_id.value,
         "print_phase_status": updated_run_report.print_phase_status.value,
         "checklist_row_count": int(result.payload.get("checklist_row_count", 0)),
+        "execution_summary": publish_execution(artifact_paths),
         "processed_document_row_count": int(result.payload.get("processed_document_row_count", 0)),
         "json_path": str(artifact_paths.print_annotation_checklist_json_path),
         "html_path": str(artifact_paths.print_annotation_checklist_html_path),
@@ -2520,6 +2533,7 @@ def _handle_execute_print(args: argparse.Namespace) -> int:
         "workflow_id": updated_run_report.workflow_id.value,
         "print_phase_status": updated_run_report.print_phase_status.value,
         "executed_group_count": len(print_batches),
+        "execution_summary": publish_execution(artifact_paths),
         "manual_verification_summary": summarize_print_batch_manual_verification(print_batches),
         "discrepancy_count": len(discrepancies),
     }
@@ -2555,6 +2569,7 @@ def _handle_acknowledge_partial_print(args: argparse.Namespace) -> int:
             print_group_id=args.print_group_id,
             printed_count=args.printed_count,
         )
+        payload["execution_summary"] = publish_execution(artifact_paths)
         payload["run_id"] = args.run_id
         payload["workflow_id"] = descriptor.workflow_id.value
     except (ArtifactError, ConfigError, RulePackError, ValueError) as exc:
@@ -2863,6 +2878,7 @@ def _handle_execute_mail_moves(args: argparse.Namespace) -> int:
         "workflow_id": updated_run_report.workflow_id.value,
         "mail_move_phase_status": updated_run_report.mail_move_phase_status.value,
         "mail_move_operation_count": len(move_operations),
+        "execution_summary": publish_execution(artifact_paths),
         "manual_verification_summary": summarize_mail_move_manual_verification(updated_mail_outcomes),
         "discrepancy_count": len(discrepancies),
         "print_annotation_html_opened": print_annotation_html_opened,

@@ -49,6 +49,8 @@ Under `backup_root/<workflow_id>/<run_id>/`:
 - `master_workbook_backup.xlsx`
 - `backup_hash.txt` (lowercase hex SHA-256)
 
+Phase 6F adds optional `execution_summary.json` and `execution_summary.html` in each run directory. These are derived snapshots refreshed by workflow commands. Recovery, retention and write authorization continue to use the underlying evidence. Check the generation time if a refresh fails.
+
 ## 3) Naming and identity rules
 - `run_id` must be globally unique and timestamp-bearing.
 - Marker filenames must include stable operation ids:

@@ -68,6 +68,8 @@ def summarize_run_artifacts(
         "backup_root": str(artifact_paths.backup_root),
         "core_files": {
             **files,
+            "execution_summary_json": _file_summary(root / "execution_summary.json", kind="json"),
+            "execution_summary_html": _file_summary(root / "execution_summary.html"),
             "run_metadata": _file_summary(artifact_paths.run_metadata_path, kind="json"),
             "mail_outcomes": _file_summary(artifact_paths.mail_outcomes_path, kind="jsonl"),
             "manual_document_verification": _file_summary(

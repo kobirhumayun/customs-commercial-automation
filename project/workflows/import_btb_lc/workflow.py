@@ -15,6 +15,7 @@ from typing import Callable, Iterable
 from project.erp import EmptyImportPIRegisterProvider, ImportPIRegisterProvider
 from project.erp.import_pi import format_import_pi_decimal, parse_import_pi_decimal
 from project.exceptions import ArtifactError
+from project.reporting.execution import publish_execution, render_import_execution
 from project.models import EmailMessage, MailMoveOperation, WorkflowId, WriteOperation
 from project.outlook import MailMoveProvider
 from project.storage import AttachmentContentProvider
@@ -208,6 +209,7 @@ def run_import_btb_lc_file_picker(
 
     output_path, html_path = _publish_import_report(evidence, report)
     summary = {
+        "execution_summary": report["execution_summary"],
         "schema_id": IMPORT_BTB_LC_WORKFLOW_SCHEMA_ID,
         "schema_version": IMPORT_BTB_LC_WORKFLOW_SCHEMA_VERSION,
         "report_schema_version": IMPORT_BTB_LC_REPORT_SCHEMA_VERSION,
@@ -413,18 +415,22 @@ def run_import_btb_lc_current_full(
     write_execution = _write_import_batch(evidence, report, allocation, workbook_snapshot, mutation_session_provider,
                                           config_path)
     report["write_execution"] = write_execution
-    mail_move = _execute_import_current_mail_moves(
-        evidence=evidence,
-        run_id=run_id,
-        mail_outcomes=mail_outcomes,
-        source_folder_entry_id=source_folder_entry_id,
-        destination_folder_entry_id=destination_folder_entry_id,
-        move_mails=move_mails,
-        mail_move_provider=mail_move_provider,
-        write_execution=write_execution,
-        staged_write_plan=allocation.staged_write_plan,
-    )
-    evidence.moved(mail_move)
+    try:
+        mail_move = _execute_import_current_mail_moves(
+            evidence=evidence,
+            run_id=run_id,
+            mail_outcomes=mail_outcomes,
+            source_folder_entry_id=source_folder_entry_id,
+            destination_folder_entry_id=destination_folder_entry_id,
+            move_mails=move_mails,
+            mail_move_provider=mail_move_provider,
+            write_execution=write_execution,
+            staged_write_plan=allocation.staged_write_plan,
+        )
+        evidence.moved(mail_move)
+    except (ArtifactError, OSError):
+        publish_execution(evidence.paths, report=report)
+        raise
     report["mail_move"] = mail_move
     report["overall_decision"] = _current_full_overall_decision(
         mail_outcomes=mail_outcomes,
@@ -436,6 +442,7 @@ def run_import_btb_lc_current_full(
 
     output_path, html_path = _publish_import_report(evidence, report)
     return {
+        "execution_summary": report["execution_summary"],
         "schema_id": IMPORT_BTB_LC_WORKFLOW_SCHEMA_ID,
         "schema_version": IMPORT_BTB_LC_WORKFLOW_SCHEMA_VERSION,
         "report_schema_version": IMPORT_BTB_LC_REPORT_SCHEMA_VERSION,
@@ -593,6 +600,7 @@ def resolve_import_btb_lc_header_mapping(
 
 
 def _publish_import_report(evidence: ImportEvidence, report: dict) -> tuple[Path, Path]:
+    report["execution_summary"] = publish_execution(evidence.paths, report=report)
     write_json(evidence.root / "import_btb_lc_report.json", report)
     atomic_write_text(evidence.json_path, pretty_json_dumps(report))
     html = render_import_btb_lc_html_report(report)
@@ -624,6 +632,7 @@ def _write_import_batch(evidence, report, allocation, snapshot, provider, config
         return result
     except Exception as exc:
         evidence.fail(exc)
+        publish_execution(evidence.paths, report=report)
         raise
 
 
@@ -970,6 +979,7 @@ def render_import_btb_lc_html_report(report: dict[str, object]) -> str:
         "    <h1>Workflow Dashboard: import_btb_lc</h1>\n"
         f"    <p class=\"meta\">Generated at: {escape(generated_at_display)} ({escape(state_timezone)})</p>\n"
         f"{_render_import_report_key_value_section('Snapshot', snapshot_rows)}\n"
+        f"{render_import_execution(report)}\n"
         f"{_render_import_report_key_value_section('Summary', summary_rows)}\n"
         "    <section class=\"section documents-section\">\n"
         "      <h2 class=\"sticky-section-title\">Documents</h2>\n"
@@ -1997,7 +2007,7 @@ def _import_report_snapshot_rows(
         ("Workflow ID", report.get("workflow_id", "")),
         ("Schema", f"{report.get('schema_id', '')} {report.get('schema_version', '')}".strip()),
         ("Report Schema", report.get("report_schema_version", "")),
-        ("Launcher Path", report.get("launcher_path", "")),
+        ("Launcher Path", report.get("launcher_path") or (report.get("execution_summary") or {}).get("launcher", "unknown")),
         ("Generated At", f"{generated_at_display} ({state_timezone})"),
         ("Overall Decision", report.get("overall_decision", "")),
     ]

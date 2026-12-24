@@ -23,6 +23,8 @@ function Normalize-LauncherText {
     return [string]$Value
 }
 
+. (Join-Path $PSScriptRoot "workflow_result.ps1")
+
 function Write-LauncherLine {
     param(
         [string]$Text,
@@ -279,22 +281,22 @@ $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $script:LauncherLogPath = Join-Path $LauncherLogRoot ("import_btb_lc.{0}.{1}.log" -f $LauncherPath, $timestamp)
 New-Item -ItemType File -Force -Path $script:LauncherLogPath | Out-Null
 
-Write-LauncherLine "Workflow: import_btb_lc" "Green"
-Write-LauncherLine "Launcher path: $LauncherPath" "Green"
-Write-LauncherLine "Config: $Config" "Green"
-Write-LauncherLine "State timezone: $configStateTimezone" "Green"
-Write-LauncherLine "Import document root: $ImportDocumentRoot" "Green"
-Write-LauncherLine "Output directory: $OutputDirectory" "Green"
-Write-LauncherLine "Launcher log: $script:LauncherLogPath" "Green"
+Write-LauncherLine "Workflow: import_btb_lc" "Cyan"
+Write-LauncherLine "Launcher path: $LauncherPath" "Cyan"
+Write-LauncherLine "Config: $Config" "Cyan"
+Write-LauncherLine "State timezone: $configStateTimezone" "Cyan"
+Write-LauncherLine "Import document root: $ImportDocumentRoot" "Cyan"
+Write-LauncherLine "Output directory: $OutputDirectory" "Cyan"
+Write-LauncherLine "Launcher log: $script:LauncherLogPath" "Cyan"
 
 Push-Location $RepoRoot
 try {
     $useLivePIRegister = -not $ErpPIReport
     if ($useLivePIRegister) {
-        Write-LauncherLine "Import PI register source: live import ERP download" "Green"
+        Write-LauncherLine "Import PI register source: live import ERP download" "Cyan"
     } else {
         Assert-ImportPIRegisterReport -Path $ErpPIReport
-        Write-LauncherLine "Import PI register report: $ErpPIReport" "Green"
+        Write-LauncherLine "Import PI register report: $ErpPIReport" "Cyan"
     }
 
     if ($LauncherPath -eq "current_full") {
@@ -323,7 +325,7 @@ try {
             $selectedPaths = Select-ImportPdfFiles -InitialDirectory $ImportDocumentRoot
         }
         if ($selectedPaths.Count -eq 0) {
-            Write-LauncherLine "No PDF files selected. Nothing to do." "Yellow"
+            Write-LauncherLine "[INFO] No PDF files selected. Nothing to do." "Cyan"
             Finish-Script 1
         }
         foreach ($selectedPath in $selectedPaths) {
@@ -347,7 +349,7 @@ try {
         if (-not (Test-Path -LiteralPath $workbookPath -PathType Leaf)) {
             throw "Workbook path from config does not exist: $workbookPath"
         }
-        Write-LauncherLine "Workbook: $workbookPath" "Green"
+        Write-LauncherLine "Workbook: $workbookPath" "Cyan"
 
         Write-Section "File Picker Live Run"
         $arguments = @(
@@ -379,24 +381,20 @@ try {
     $result = Invoke-ProjectJsonCommand -Arguments $arguments
     if (-not $PreviewCommand -and $result.Json) {
         Write-Section "Summary"
-        Write-LauncherLine ("Run ID: {0}" -f $result.Json.run_id) "Green"
-        Write-LauncherLine ("Overall decision: {0}" -f $result.Json.overall_decision) "Green"
-        Write-LauncherLine ("JSON report: {0}" -f $result.Json.output_path) "Green"
-        Write-LauncherLine ("HTML report: {0}" -f $result.Json.html_output_path) "Green"
-        if ($null -ne $result.Json.write_execution_status) {
-            Write-LauncherLine ("Workbook write status: {0}" -f $result.Json.write_execution_status) "Green"
-        }
-        if ($null -ne $result.Json.mail_move_status) {
-            Write-LauncherLine ("Mail move status: {0}" -f $result.Json.mail_move_status) "Green"
-        }
+        Write-WorkflowResult $result.Json
+        Write-LauncherLine ("[INFO] JSON report: {0}" -f $result.Json.output_path) "Cyan"
+        Write-LauncherLine ("[INFO] HTML report: {0}" -f $result.Json.html_output_path) "Cyan"
     }
     elseif ($PreviewCommand) {
-        Write-LauncherLine "Preview complete. No workflow command was executed." "Yellow"
+        Write-LauncherLine "[INFO] Preview complete. No workflow command was executed." "Cyan"
+    }
+    else {
+        Write-LauncherLine "[WARNING] No execution summary received. Check the launcher log." "Yellow"
     }
 }
 catch {
     Write-Host ""
-    Write-Host "Launcher error: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "[ERROR] Launcher error: $($_.Exception.Message)" -ForegroundColor Red
     Add-Content -Path $script:LauncherLogPath -Value ""
     Add-Content -Path $script:LauncherLogPath -Value "Launcher error: $($_.Exception.Message)"
     Add-Content -Path $script:LauncherLogPath -Value ($_ | Out-String)

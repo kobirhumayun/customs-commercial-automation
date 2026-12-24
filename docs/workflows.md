@@ -261,6 +261,10 @@ Workbook-level or row-level aggregate probes are not sufficient to classify part
 6. `applying` → `committed` (all writes applied, post-write probes pass, workbook save succeeds, commit marker persisted)
 7. `committed` is terminal for workbook-write phase; only print/mail-move phases may continue/resume.
 
+### Phase 6F execution reporting
+
+The run-local `execution_summary.json` and `execution_summary.html` are derived presentation files. Refresh them from persisted results at validation and downstream checkpoints. Keep checklist instructions and print order independent. Opening a report is never evidence of submission or delivery. A confirmed write requires the matching staged plan and commit marker. Report missing evidence as unknown. Count confirmed mail receipts independently of eligible mail and print submissions independently of physical output. Import uses separate mail and document counts and retains acquisition failures even with no documents. Keep existing JSON fields, evidence, browser timing and exit codes unchanged. Failure to refresh presentation must not retry a workflow action.
+
 ### Recovery Decision Matrix (shared, normative)
 
 For a read-only comparison use `uv run customs-automation recover-run export_lc_sc --config config.toml --live-workbook --scan-history` with the applicable workflow and configuration. For a single assessment replace `--scan-history` with `--run-id RUN_ID` and select that run's workflow. A manifest supplied via `--workbook-json` replaces `--live-workbook` for fixture comparisons. Both commands only report findings. Supplying `--recovery-run-id` during validation cannot authorize a fresh live write.

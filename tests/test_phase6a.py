@@ -321,7 +321,9 @@ class WorkflowBaseline(unittest.TestCase):
         self.assertIn("Workflow Dashboard: import_btb_lc", html)
         self.assertIn("Calculated Quantity (Kgs)", html)
         self.assertIn(data["overall_decision"], html)
-        self.assertNotIn("Workbook Write Outcome", html)
+        self.assertIn("Workbook Write Outcome", html)
+        self.assertEqual(data["execution_summary"]["phases"]["workbook"]["confirmed"],
+                         len(data["staged_write_plan"]) if data["write_execution"]["status"] == "committed" else 0)
         self.assertEqual(data["run_id"], "fixture")
         self.assertEqual(data["report_schema_version"], "1.1.0")
         if picker:
@@ -584,4 +586,5 @@ class LauncherBaseline(unittest.TestCase):
         for flag in ("--apply-live-writes", "--live-erp-pi-register", "--erp-pi-report"):
             self.assertIn(flag, current)
             self.assertIn(flag, picker)
-        self.assertIn('$result.Json.overall_decision) "Green"', runner)
+        self.assertIn("Write-WorkflowResult $result.Json", runner)
+        self.assertNotIn('$result.Json.overall_decision) "Green"', runner)
