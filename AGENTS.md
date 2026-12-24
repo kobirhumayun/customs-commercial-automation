@@ -3,6 +3,38 @@
 ## Purpose
 This repository stores the durable architecture and execution guidance for the customs/commercial automation program. Agents should treat the documentation here as the primary source of truth for **how the system must be designed and evolved**.
 
+## Language policy
+
+### Repository language
+- English is the mandatory language for all agent-authored repository content, subject only to the exceptions defined below.
+- This applies to source code, identifiers, comments, docstrings, string literals, error messages, log messages, CLI output, UI text, test names, test data, configuration files, documentation (including README and AGENTS.md), commit messages, branch names, and pull request titles and descriptions.
+- When the user provides instructions or explanatory material in Bengali or another language, translate the intended meaning into clear, natural English before incorporating it into repository content.
+- Do not transliterate Bengali words into English letters for identifiers, comments, documentation, or other agent-authored content. Use meaningful English terminology.
+- If existing non-English content is encountered outside the permitted exceptions, notify the user and suggest an English replacement. Do not modify it without explicit user approval.
+
+### Feature and business-data exceptions
+- Preserve exact non-English text whenever required for feature functionality, business-data integrity, matching, parsing, validation, reconciliation, or regression testing.
+- Permitted exceptions include original email subjects and bodies, attachment names, PDF content, ERP data, workbook values, worksheet names, business identifiers, company names, addresses, dates, labels, matching patterns, test fixtures, and audit evidence.
+- Never translate, transliterate, normalize, or otherwise alter original business data solely to comply with this language policy.
+- Preserve existing workflow-specific transformation and normalization rules exactly as documented and implemented.
+- Limit non-English repository content to the literal text required by the feature or its tests. Keep surrounding code, identifiers, comments, and documentation in English.
+- Where technically supported, add an English comment explaining the meaning or purpose of non-English literals introduced into source code or tests. For formats that do not support comments, provide the explanation in the associated test or documentation where necessary.
+- Content covered by these exceptions must not be reported as a language-policy violation.
+- This policy must not override workbook fidelity, auditability, data integrity, idempotency, discrepancy reporting, or finalized workflow preservation requirements.
+
+### Communication with the user
+- The user may communicate in Bengali, English, or a mixture of both. Understand the intended meaning without requiring the user to switch languages.
+- By default, provide explanations, summaries, progress updates, recommendations, and clarification questions in simple, clear Bengali, even when the user writes in English, unless the user explicitly requests another language.
+- Retain established technical terms in English within Bengali sentences (e.g., function, API, commit, error, branch, build, workflow, validation, and regression test).
+- Keep agent-authored code snippets and commands in English. Preserve existing file names, paths, commands, identifiers, error messages, and quoted source data exactly as they appear.
+- Keep repository-ready content, including proposed documentation and commit messages, in English even when presenting it within a Bengali explanation.
+- When an unresolved ambiguity could materially affect implementation, business rules, data integrity, or an irreversible action, ask a concise clarification question in Bengali before proceeding with the affected action.
+- At task completion, provide a concise Bengali bullet-point summary covering applicable items:
+  - What was changed or concluded.
+  - Which files were modified.
+  - What validation or testing was performed.
+  - Any remaining issues or actions required from the user.
+
 ## Repository operating model
 - Phase 1 architecture is **Windows-first**, **Python-first**, and delivered as a **single monolithic repository** with clean internal module boundaries.
 - Runtime shape is a set of **manually triggered CLI tools**, not a scheduler-driven platform.
