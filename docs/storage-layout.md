@@ -19,7 +19,12 @@ Under `run_artifact_root/<workflow_id>/<run_id>/`:
 - `discrepancies.jsonl`
 - `logs/` (structured log fragments if enabled)
 
+For Phase 6B shared live writes, `write_plan_binding.json` records the resolved workbook path, workflow and run IDs, backup and canonical plan hashes and operation count. A preparing binding is incomplete. Only a ready binding paired with matching persisted evidence identifies a finalized plan, including zero operations. The existing plan remains a JSON array. Never rewrite it from a batch result. The marker and metadata are individually atomic. A contradictory pair requires a hard block. Legacy runs and validation-only commands have no binding.
+
 Required only for `import_btb_lc`:
+- `input_snapshot.json`, `extraction/`, `import_validation.json` and `write_execution.json` retain input lineage, allocation and execution evidence independently of presentation. The Phase 6B binding applies to live writes. Offline runs have no workbook backup or binding.
+- `mail_move_plan.json` and per-operation `mail_move_markers/` for applicable Current Full transport. A pending or uncertain marker requires investigation.
+- `import_btb_lc_report.json` preserves the consolidated payload alongside the canonical HTML. The existing output directory keeps its run-named JSON and HTML paths. Metadata links both locations.
 - `import_btb_lc_report.html` (canonical workflow HTML summary report)
 - `source_documents/` for Current Full Path run-scoped attachment evidence before deterministic year-folder promotion
 

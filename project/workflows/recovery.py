@@ -21,6 +21,7 @@ from project.models import (
 from project.utils.hashing import HASH_ALGORITHM, HEX_DIGEST_LENGTH, canonical_json_hash, sha256_file
 from project.utils.time import utc_timestamp
 from project.workbook import WorkbookSnapshot, resolve_export_header_mapping, resolve_ud_ip_exp_header_mapping
+from project.workflows.write_evidence import BINDING, verify_binding
 
 
 @dataclass(slots=True, frozen=True)
@@ -51,7 +52,15 @@ def assess_recovery(
     try:
         metadata = _load_json(run_dir / "run_metadata.json")
         staged_write_plan_payload = _load_json(run_dir / "staged_write_plan.json")
-    except ArtifactError as exc:
+        if isinstance(metadata, dict) and isinstance(staged_write_plan_payload, list):
+            dedicated_import = workflow_id == WorkflowId.IMPORT_BTB_LC and "launcher_path" in metadata
+            if dedicated_import or (run_dir / BINDING).exists():
+                verify_binding(run_dir, current_workbook_path, metadata, staged_write_plan_payload)
+            if dedicated_import:
+                from project.workflows.import_btb_lc.evidence import verify_recovery_inputs
+
+                verify_recovery_inputs(run_dir, metadata, staged_write_plan_payload)
+    except (ArtifactError, OSError, ValueError, KeyError, TypeError) as exc:
         return RecoveryAssessment(
             run_id=run_id,
             workflow_id=workflow_id,
@@ -134,6 +143,7 @@ def assess_recovery(
         )
 
     probe_result = _probe_staged_write_plan(
+        dedicated_import=dedicated_import,
         workflow_id=workflow_id,
         run_id=run_id,
         workbook_snapshot=workbook_snapshot,
@@ -404,12 +414,21 @@ def _validate_staged_write_plan(
 
 def _probe_staged_write_plan(
     *,
+    dedicated_import: bool = False,
     workflow_id: WorkflowId,
     run_id: str,
     workbook_snapshot: WorkbookSnapshot,
     staged_write_plan: list[WriteOperation],
 ) -> dict[str, Any]:
-    mapping = _resolve_workflow_header_mapping(workflow_id, workbook_snapshot)
+    if dedicated_import:
+        from project.workflows.import_btb_lc.workflow import (
+            _import_column_index_by_key, _post_write_value_matches, resolve_import_btb_lc_header_mapping,
+        )
+
+        headers = resolve_import_btb_lc_header_mapping(workbook_snapshot)
+        mapping = _import_column_index_by_key(headers) if headers else None
+    else:
+        mapping = _resolve_workflow_header_mapping(workflow_id, workbook_snapshot)
     if mapping is None:
         return {
             "target_probes": [],
@@ -436,6 +455,14 @@ def _probe_staged_write_plan(
             sheet_matches=(operation.sheet_name == workbook_snapshot.sheet_name),
             column_index=column_index,
         )
+        if dedicated_import:
+            if row is None:
+                classification = "mismatch_unknown"
+            elif column_index is not None and operation.sheet_name == workbook_snapshot.sheet_name:
+                if _post_write_value_matches(observed_value, operation.expected_post_write_value):
+                    classification = "matches_post_write"
+                elif classification != "matches_pre_write":
+                    classification = "mismatch_unknown"
         target_probes.append(
             WorkbookTargetProbe(
                 write_operation_id=operation.write_operation_id,
@@ -463,6 +490,9 @@ def _evaluate_resume_idempotency(
     run_dir: Path,
     created_at_utc: str,
 ) -> DiscrepancyReport | None:
+    if workflow_id == WorkflowId.IMPORT_BTB_LC and "launcher_path" in metadata:
+        # Dedicated Import runs have no print step. Their receipts were checked before probing.
+        return None
     print_phase_status = str(metadata.get("print_phase_status", ""))
     mail_move_phase_status = str(metadata.get("mail_move_phase_status", ""))
     print_markers_dir = run_dir / "print_markers"

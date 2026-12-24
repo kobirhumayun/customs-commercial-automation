@@ -203,6 +203,12 @@ Example run (3 mails): Mail A = blocked, Mail B = approved (2 staged writes), Ma
 ### Write transaction protocol and `write_phase_status` transitions (shared, normative)
 
 #### Staged write application protocol
+Phase 6B applies to live Export, UD/IP/EXP and BB batches. Before opening a mutation session, verify the run-start backup and persist the approved ordered plan, its workbook binding and validation evidence. Recheck the plan before application. A finalized empty plan has a binding and requires no mutation session. Validation-only commands and dedicated Import handlers retain their existing contracts.
+
+For these batches, publish committed metadata last, after the saved workbook, successful probes, matching marker and final outcomes. A marker with an unfinished phase is conflicting evidence. Stop for recovery without repeating the save or any downstream action. On a required persistence failure, report the affected path and stop the command. Preserve the last durable state if the storage location cannot accept further evidence.
+
+The temporary pre-mutation outcomes retain the validated operations but withhold print and mail-move eligibility until the batch returns. Successful completion publishes the original calculated eligibility. A detected evidence failure stops the CLI with exit code 1 and attempts to record a hard-block discrepancy and disabled downstream actions. The failed phase is `hard_blocked_no_write` before application or `uncertain_not_committed` once application could have begun. A process interruption can leave the last checkpoint instead. Use explicit recovery assessment for the original run. Phase 6B does not discover earlier unresolved runs automatically.
+
 All write-capable workflows must execute this protocol exactly:
 1. Build one deterministic staged write plan ordered by `(mail_iteration_order, operation_index_within_mail)`.
 2. Persist `write_phase_status=prevalidating_targets`.
@@ -811,6 +817,14 @@ Result: UD is written to rows 11 and 14 only; the selection report records the e
 - if any target row already contains a different non-blank shared/date value, the mail hard-blocks; phase 1 does not append, merge, or replace existing family-wide IP/EXP values
 
 ## Import / BTB LC processing
+
+### Phase 6C execution evidence
+
+Both dedicated handlers pass the configured run and backup roots independently. Direct calls without configuration use `<output>/state/runs` and `<output>/state/backups` together. Reserve a unique run directory before acquisition. Never reuse a run ID, overwrite earlier consolidated reports or retry an interrupted transport automatically. Calls without live writes still retain audit evidence without requiring an Excel file or claiming a verified backup.
+
+Keep the approved Import plan in its existing allocation order. Operations retain their original document IDs in the mail slot. Resolve them to mail or synthetic file units through the persisted document index. The canonical plan and consolidated report use the same SHA-256. For Current Full, retain the original logical source path for document identity even when the canonical evidence copy lives under the run. Publish compatible source and extraction copies only where they cannot replace earlier evidence. File Picker records the actual selected input path and hash and never copies the selected PDF.
+
+Record validation evidence, probes and the confirmed write marker before permitting transport. Persist eligible move identities and pending intent before issuing Outlook calls, followed immediately by the receipt or failure evidence. An unresolved intent is not permission to retry. Only the dedicated Current Full path owns transport. No generic print or mail execution is enabled by these artifacts. Automatic discovery of other unresolved runs is outside Phase 6C.
 
 ### Launcher paths
 - `Current Full Path`: snapshot mails from Outlook `working`, evaluate relevance, acquire eligible-mail PDFs into run evidence, copy-promote validated import PDFs into the configured storage hierarchy, run the shared import BTB LC validation/workbook/report flow, and open the generated HTML report after terminal success.

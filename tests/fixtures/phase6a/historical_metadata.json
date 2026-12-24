@@ -1,0 +1,34 @@
+{
+  "export_lc_sc": {
+    "run_id": "run-20250101T000000Z-export_lc_sc-12345678",
+    "workflow_id": "export_lc_sc",
+    "started_at_utc": "2025-01-01T00:00:00Z",
+    "completed_at_utc": null,
+    "write_phase_status": "committed",
+    "print_phase_status": "planned",
+    "mail_move_phase_status": "not_started",
+    "summary": {
+      "pass": 1,
+      "warning": 0,
+      "hard_block": 0
+    },
+    "print_group_order": [
+      "group-1"
+    ]
+  },
+  "bb_dashboard_verification": {
+    "run_id": "run-20250101T000000Z-bb_dashboard_verification-12345678",
+    "workflow_id": "bb_dashboard_verification",
+    "started_at_utc": "2025-01-01T00:00:00Z",
+    "completed_at_utc": null,
+    "write_phase_status": "prevalidated",
+    "print_phase_status": "not_started",
+    "mail_move_phase_status": "not_started",
+    "summary": {
+      "pass": 0,
+      "warning": 1,
+      "hard_block": 0
+    },
+    "print_group_order": []
+  }
+}

@@ -149,6 +149,7 @@ from project.workflows.summary_catalog import build_summary_catalog
 from project.workflows.workbook_readiness import summarize_workbook_readiness
 from project.workflows.workflow_summary import build_workflow_summary
 from project.workflows.workflow_handoff_export import build_workflow_handoff_export
+from project.workflows.write_evidence import LiveWriteEvidence
 from project.workflows.write_execution import execute_live_write_batch
 from project.workflows.registry import WORKFLOW_REGISTRY, WorkflowDescriptor
 from project.workflows.validation import validate_run_snapshot
@@ -1931,11 +1932,15 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
             config=config,
         )
         rule_pack = load_rule_pack(descriptor.workflow_id)
+        durable_batch = args.apply_live_writes and descriptor.workflow_id in {
+            WorkflowId.EXPORT_LC_SC, WorkflowId.UD_IP_EXP, WorkflowId.BB_DASHBOARD_VERIFICATION,
+        }
         initialized = initialize_workflow_run(
             descriptor=descriptor,
             config=config,
             rule_pack=rule_pack,
             mail_snapshot=snapshot,
+            reserve_live_plan=durable_batch,
         )
         if args.document_root is not None and not args.live_outlook_snapshot:
             raise ValueError("--document-root currently requires --live-outlook-snapshot")
@@ -2017,7 +2022,23 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
                 raise ValueError(
                     f"Recovery gate for {args.recovery_run_id} returned {recovery_result.outcome}; live writes are blocked."
                 )
-        if args.apply_live_writes:
+        if durable_batch:
+            workbook_path = _resolve_live_workbook_path(config)
+            evidence = LiveWriteEvidence(initialized.artifact_paths, workbook_path, validation_result)
+            try:
+                evidence.prepare()
+                validation_result = execute_live_write_batch(
+                    validation_result=validation_result,
+                    workbook_path=workbook_path,
+                    operator_context=initialized.run_report.operator_context,
+                    run_report_persistor=evidence.record_phase,
+                    target_probe_persistor=evidence.record_probes,
+                )
+                evidence.finish(validation_result)
+            except ArtifactError as exc:
+                evidence.stop(exc)
+                raise
+        elif args.apply_live_writes:
             validation_result = execute_live_write_batch(
                 validation_result=validation_result,
                 workbook_path=_resolve_live_workbook_path(config),
@@ -2035,24 +2056,14 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
                 workbook_path=_resolve_live_workbook_path(config),
                 operator_context=initialized.run_report.operator_context,
             )
-        write_run_metadata(initialized.artifact_paths, to_jsonable(validation_result.run_report))
-        write_mail_outcomes(initialized.artifact_paths, to_jsonable(validation_result.mail_outcomes))
-        write_discrepancies(
-            initialized.artifact_paths,
-            to_jsonable(validation_result.discrepancy_reports),
-        )
-        write_staged_write_plan(
-            initialized.artifact_paths,
-            to_jsonable(validation_result.staged_write_plan),
-        )
-        write_target_probes(
-            initialized.artifact_paths,
-            to_jsonable(validation_result.target_probes),
-        )
-        write_commit_marker(
-            initialized.artifact_paths,
-            to_jsonable(validation_result.commit_marker),
-        )
+        if not durable_batch:
+            paths = initialized.artifact_paths
+            write_run_metadata(paths, to_jsonable(validation_result.run_report))
+            write_mail_outcomes(paths, to_jsonable(validation_result.mail_outcomes))
+            write_discrepancies(paths, to_jsonable(validation_result.discrepancy_reports))
+            write_staged_write_plan(paths, to_jsonable(validation_result.staged_write_plan))
+            write_target_probes(paths, to_jsonable(validation_result.target_probes))
+            write_commit_marker(paths, to_jsonable(validation_result.commit_marker))
         if descriptor.workflow_id == WorkflowId.BB_DASHBOARD_VERIFICATION:
             dashboard_result = refresh_bb_dashboard_verification_report(
                 result=dashboard_result, validation_result=validation_result,
@@ -2903,6 +2914,8 @@ def _handle_run_import_btb_lc_file_picker(args: argparse.Namespace) -> int:
         summary = run_import_btb_lc_file_picker(
             input_path=args.input,
             output_directory=args.output,
+            run_artifact_root=config.run_artifact_root if config else None,
+            backup_root=config.backup_root if config else None,
             workbook_snapshot=workbook_snapshot,
             run_id=args.run_id or build_run_id(WorkflowId.IMPORT_BTB_LC),
             import_document_root=args.import_document_root,
@@ -3015,6 +3028,8 @@ def _handle_run_import_btb_lc_current(args: argparse.Namespace) -> int:
             mail_snapshot=mail_snapshot,
             attachment_provider=attachment_provider,
             output_directory=args.output,
+            run_artifact_root=config.run_artifact_root,
+            backup_root=config.backup_root,
             workbook_snapshot=workbook_snapshot,
             import_document_root=import_document_root,
             run_id=args.run_id or build_run_id(WorkflowId.IMPORT_BTB_LC),

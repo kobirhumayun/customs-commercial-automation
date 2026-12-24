@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
+from project.exceptions import ArtifactError
 from project.models import (
     DiscrepancyReport,
     FinalDecision,
@@ -254,6 +255,9 @@ def execute_live_write_batch(
             target_probes=all_target_probes,
             commit_marker=commit_marker,
         )
+    except ArtifactError:
+        # The caller owns the evidence failure and knows whether mutation was possible.
+        raise
     except Exception as exc:
         uncertain_report = replace(
             validation_result.run_report,
