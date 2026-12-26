@@ -51,6 +51,24 @@ Under `backup_root/<workflow_id>/<run_id>/`:
 
 Phase 6F adds optional `execution_summary.json` and `execution_summary.html` in each run directory. These are derived snapshots refreshed by workflow commands. Recovery, retention and write authorization continue to use the underlying evidence. Check the generation time if a refresh fails.
 
+### Operator indexes
+
+Configured CLI runs publish navigation files under the selected report root.
+
+| Workflow | Path relative to report_root |
+| --- | --- |
+| Export | `export_lc_sc/<run_id>/index.html` |
+| UD | `ud_ip_exp/<run_id>/index.html` |
+| BB | `bb_dashboard_verification/<run_id>/index.html` |
+| Import Current Full | `import_btb_lc/current_full/<run_id>/index.html` |
+| Import File Picker | `import_btb_lc/file_picker/<run_id>/index.html` |
+
+Open the local HTML file on a workstation with access to the linked roots. Each index points to the original reports and evidence using absolute file URIs. Protect it with the same access controls as the reports. Its presence does not establish a successful write or authorize recovery. The state and backup trees remain independent and may reside on other drives. Keep the same state and backup roots for all workflows sharing a workbook.
+
+Publication reserves a run directory. Refreshes replace only an index with a matching identity derived from the state and backup locations and run start. An unrelated index, an unrecognized directory or a failed write yields a separate warning. Use the original paths in that case. Never repeat workbook, print or mail actions to repair navigation.
+
+Historical runs remain in place. Look under `<run_artifact_root>/<workflow_id>/<run_id>/` for existing checklists, BB reports, Import evidence and execution summaries where available. Original Import reports remain in the selected output folder with the `.import-btb-lc.current-full` or `.import-btb-lc.workflow` suffix and JSON or HTML extension. No backfill, relocation or common parent is required.
+
 ## 3) Naming and identity rules
 - `run_id` must be globally unique and timestamp-bearing.
 - Marker filenames must include stable operation ids:

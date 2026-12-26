@@ -1,7 +1,8 @@
 param(
-    [string]$Config = "D:\customs-automation\workflow.toml",
-    [string]$LauncherLogRoot = "D:\customs-automation\reports\launcher_logs",
+    [string]$Config = "",
+    [string]$LauncherLogRoot = "",
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
+    [switch]$PreviewCommand,
     [switch]$SkipReadiness,
     [switch]$PauseAtEnd
 )
@@ -12,6 +13,7 @@ $arguments = @{
     Config = $Config
     LauncherLogRoot = $LauncherLogRoot
     RepoRoot = $RepoRoot
+    PreviewCommand = $PreviewCommand
 }
 
 if ($SkipReadiness) {

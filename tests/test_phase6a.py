@@ -558,7 +558,8 @@ class LauncherBaseline(unittest.TestCase):
                 suffix = "live" if stem.startswith("import_") else "live_cycle"
                 cmd = (scripts / f"run_{stem}_{suffix}.cmd").read_text(encoding="utf-8")
                 self.assertIn(f'-File "%SCRIPT_DIR%{runner}"', cmd)
-                self.assertIn(r'-Config "D:\customs-automation\workflow.toml"', cmd)
+                self.assertNotIn(r'D:\customs-automation', cmd)
+                self.assertIn("-PauseAtEnd %*", cmd)
                 if selector:
                     self.assertIn(selector, cmd)
                 else:
@@ -570,15 +571,16 @@ class LauncherBaseline(unittest.TestCase):
         scripts = Path(__file__).resolve().parents[1] / "scripts"
         shared = (scripts / "run_live_cycle.ps1").read_text(encoding="utf-8")
         self.assertNotIn("--recovery-run-id", shared)
-        self.assertIn(r'D:\customs-automation\reports\launcher_logs', shared)
+        self.assertIn("$LauncherLogRoot = $paths.launcher_log_root", shared)
+        self.assertIn("$documentRoot = $paths.document_root", shared)
         cursor = 0
         for step in ["report-live-readiness", "validate-run", "plan-print",
                      "generate-print-annotation-html", "execute-print", "execute-mail-moves", "report-run-status"]:
             cursor = shared.index(f'"{step}", $Workflow', cursor) + 1
         runner = (scripts / "run_import_btb_lc_live_cycle.ps1").read_text(encoding="utf-8")
-        self.assertIn('Join-Path $configReportRoot "launcher_logs"', runner)
-        self.assertIn('"BTB LC Current Live"', runner)
-        self.assertIn('"BTB LC File Picker Live"', runner)
+        self.assertIn("$LauncherLogRoot = $paths.launcher_log_root", runner)
+        self.assertIn("$OutputDirectory = $paths.output_directory", runner)
+        self.assertIn("$ImportDocumentRoot = $paths.document_root", runner)
         current, picker = runner.split('"run-import-btb-lc-current"')[1].split('"run-import-btb-lc-file-picker"')
         for flag in ("--live-outlook-snapshot", "--move-mails", "--live-mail-moves"):
             self.assertIn(flag, current)

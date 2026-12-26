@@ -4,6 +4,8 @@ Reference: `v0.1.0` (`695d7bd162408255d397d010fed10b8dba083a8b`). This records o
 
 ## Reproduce the comparison
 
+**Phase 6G compatibility note.** The fixed development paths below describe the original tag. The current comparison requires argument forwarding, a shared destination resolver and no embedded drive in any CMD wrapper. Run `uv run --isolated --frozen python -B -m unittest tests.test_phase6g` on Windows for all five previews, report links and collision handling.
+
 **Phase 6F compatibility note.** The comparison now expects the Import write outcome and phase-specific launcher messages. The historical gaps below describe the release tag. Run `uv run --isolated --frozen python -B -m unittest tests.test_phase6f` for execution summaries, missing evidence and launcher presentation.
 
 **Phase 6E compatibility note.** The historical BB and retention observations below describe the release tag. The active comparison now checks the completion timestamp for committed and validated no-op BB runs and protects the planned print and prevalidated backup fixtures. The reporting threshold remains 30 days. Run the fixed-clock and read-only inspection checks with `uv run --isolated --frozen python -B -m unittest tests.test_phase6e`.

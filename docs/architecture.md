@@ -687,6 +687,8 @@ Implementation should keep schema definitions in `project/reporting/schemas/` so
 To keep CLI behavior deterministic across operator machines, all workflows must use one explicit configuration and secrets contract.
 
 ### Configuration sources and precedence
+
+The five Windows launchers select one TOML file using explicit `-Config`, then `CCA_CONFIG`. No implicit drive or repository file is selected. The same read-only Python resolver serves preview and live startup. It exposes only workflow, launcher, time zone and selected paths. Use the [operator guide](workflows.md#selecting-a-launcher-environment) for shortcut migration. Report indexes are derived navigation and have no role in state, retention or recovery decisions.
 Configuration values are resolved in this order (highest to lowest):
 1. CLI arguments
 2. Environment variables

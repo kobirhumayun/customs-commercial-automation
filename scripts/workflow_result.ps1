@@ -3,6 +3,11 @@ function Write-WorkflowResult {
     param([object]$Result)
 
     $summary = $Result.execution_summary
+    if ($Result.report_index_warning) {
+        Write-LauncherLine ("[WARNING] {0}" -f $Result.report_index_warning) "Yellow"
+    } elseif ($Result.report_index_path) {
+        Write-LauncherLine ("[INFO] Report index: {0}" -f $Result.report_index_path) "Cyan"
+    }
     if ($Result.run_id) {
         Write-LauncherLine ("[INFO] Run ID: {0}" -f $Result.run_id) "Cyan"
     }

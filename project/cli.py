@@ -9,6 +9,7 @@ from pathlib import Path
 
 from project.config import load_workflow_config
 from project.reporting.execution import publish_execution
+from project.reporting.operator_index import publish_index
 from project.documents import (
     extract_saved_document_raw_report,
     JsonManifestSavedDocumentAnalysisProvider,
@@ -1929,11 +1930,18 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
     report_output_html = None
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
+        needs_documents = (
+            args.apply_live_writes and args.live_outlook_snapshot and args.document_root is None
+            and descriptor.workflow_id in (WorkflowId.EXPORT_LC_SC, WorkflowId.UD_IP_EXP)
+        )
         config = load_workflow_config(
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
+            required_document_root="document_root" if needs_documents else None,
         )
+        if needs_documents:
+            args.document_root = Path(config.values["document_root"])
         snapshot = _load_snapshot_if_supplied(
             snapshot_json=args.snapshot_json,
             live_outlook_snapshot=args.live_outlook_snapshot,
@@ -2059,6 +2067,7 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
             except ArtifactError as exc:
                 evidence.stop(exc)
                 publish_execution(initialized.artifact_paths)
+                publish_index(config, initialized.artifact_paths.run_root.name)
                 raise
         elif args.apply_live_writes:
             if validation_result.staged_write_plan:
@@ -2140,6 +2149,7 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
     payload = {
         "run_id": validation_result.run_report.run_id,
         "execution_summary": execution_summary,
+        **publish_index(config, validation_result.run_report.run_id),
         "workflow_id": validation_result.run_report.workflow_id.value,
         "rule_pack_id": validation_result.run_report.rule_pack_id,
         "rule_pack_version": validation_result.run_report.rule_pack_version,
@@ -2285,6 +2295,7 @@ def _handle_plan_print(args: argparse.Namespace) -> int:
     payload = {
         "run_id": planning_result.run_report.run_id,
         "execution_summary": publish_execution(artifact_paths),
+        **publish_index(config, artifact_paths.run_root.name),
         "workflow_id": planning_result.run_report.workflow_id.value,
         "print_phase_status": planning_result.run_report.print_phase_status.value,
         "print_group_order": planning_result.run_report.print_group_order,
@@ -2443,6 +2454,7 @@ def _handle_generate_print_annotation_html(args: argparse.Namespace) -> int:
         "print_phase_status": updated_run_report.print_phase_status.value,
         "checklist_row_count": int(result.payload.get("checklist_row_count", 0)),
         "execution_summary": publish_execution(artifact_paths),
+        **publish_index(config, artifact_paths.run_root.name),
         "processed_document_row_count": int(result.payload.get("processed_document_row_count", 0)),
         "json_path": str(artifact_paths.print_annotation_checklist_json_path),
         "html_path": str(artifact_paths.print_annotation_checklist_html_path),
@@ -2534,6 +2546,7 @@ def _handle_execute_print(args: argparse.Namespace) -> int:
         "print_phase_status": updated_run_report.print_phase_status.value,
         "executed_group_count": len(print_batches),
         "execution_summary": publish_execution(artifact_paths),
+        **publish_index(config, artifact_paths.run_root.name),
         "manual_verification_summary": summarize_print_batch_manual_verification(print_batches),
         "discrepancy_count": len(discrepancies),
     }
@@ -2570,6 +2583,7 @@ def _handle_acknowledge_partial_print(args: argparse.Namespace) -> int:
             printed_count=args.printed_count,
         )
         payload["execution_summary"] = publish_execution(artifact_paths)
+        payload.update(publish_index(config, args.run_id))
         payload["run_id"] = args.run_id
         payload["workflow_id"] = descriptor.workflow_id.value
     except (ArtifactError, ConfigError, RulePackError, ValueError) as exc:
@@ -2879,6 +2893,7 @@ def _handle_execute_mail_moves(args: argparse.Namespace) -> int:
         "mail_move_phase_status": updated_run_report.mail_move_phase_status.value,
         "mail_move_operation_count": len(move_operations),
         "execution_summary": publish_execution(artifact_paths),
+        **publish_index(config, artifact_paths.run_root.name),
         "manual_verification_summary": summarize_mail_move_manual_verification(updated_mail_outcomes),
         "discrepancy_count": len(discrepancies),
         "print_annotation_html_opened": print_annotation_html_opened,
@@ -2959,11 +2974,15 @@ def _handle_run_import_btb_lc_file_picker(args: argparse.Namespace) -> int:
         config = None
         if args.config is not None:
             descriptor = _descriptor_from_args(WorkflowId.IMPORT_BTB_LC.value)
+            needs_documents = args.apply_live_writes and args.import_document_root is None
             config = load_workflow_config(
                 descriptor=descriptor,
                 config_path=args.config,
                 overrides={},
+                required_document_root="import_document_root" if needs_documents else None,
             )
+            if needs_documents:
+                args.import_document_root = Path(config.values["import_document_root"])
         if args.live_erp_pi_register and config is None:
             raise ValueError("--live-erp-pi-register requires --config")
         if args.apply_live_writes and args.workbook is None:
@@ -2991,6 +3010,7 @@ def _handle_run_import_btb_lc_file_picker(args: argparse.Namespace) -> int:
             workbook_path=args.workbook,
             pi_register_provider=pi_register_provider,
         )
+        summary.update(publish_index(config, summary["run_id"]))
         summary["html_report_open_requested"] = not args.no_open_report
         summary["html_report_opened"] = False
         if not args.no_open_report:
@@ -3015,7 +3035,7 @@ def _handle_run_import_btb_lc_file_picker(args: argparse.Namespace) -> int:
                         },
                     }
                 )
-    except (ArtifactError, OSError, ValueError) as exc:
+    except (ArtifactError, ConfigError, OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
@@ -3030,6 +3050,9 @@ def _handle_run_import_btb_lc_current(args: argparse.Namespace) -> int:
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
+            required_document_root=(
+                "import_document_root" if args.apply_live_writes and args.import_document_root is None else None
+            ),
         )
         if args.snapshot_json is not None and args.live_outlook_snapshot:
             raise ValueError("Choose either --snapshot-json or --live-outlook-snapshot, not both")
@@ -3110,6 +3133,7 @@ def _handle_run_import_btb_lc_current(args: argparse.Namespace) -> int:
             mail_move_provider=mail_move_provider,
             pi_register_provider=pi_register_provider,
         )
+        summary.update(publish_index(config, summary["run_id"]))
         summary["html_report_open_requested"] = not args.no_open_report
         summary["html_report_opened"] = False
         if not args.no_open_report:

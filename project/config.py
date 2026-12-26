@@ -113,6 +113,8 @@ OPTIONAL_ENV_CONFIG_KEYS = tuple(
             "import_amount_currency",
             "import_destination_success_entry_id",
             "import_document_root",
+            "document_root",
+            "launcher_log_root",
             "import_erp_base_url",
             "import_erp_login_url",
             "import_erp_pi_register_relative_url",
@@ -206,6 +208,7 @@ def load_workflow_config(
     environment: dict[str, str] | None = None,
     *,
     reporting: bool = False,
+    required_document_root: str | None = None,
 ) -> ResolvedWorkflowConfig:
     file_values = _load_config_file(config_path) if config_path else {}
     env_values = _load_environment_values(
@@ -219,6 +222,10 @@ def load_workflow_config(
         **(overrides or {}),
     }
     raw_values["workflow_id"] = descriptor.workflow_id.value
+    if required_document_root:
+        value = raw_values.get(required_document_root)
+        if not isinstance(value, str) or not value.strip() or not Path(value).is_absolute():
+            raise ConfigError(f"Specify an absolute {required_document_root} for live document storage")
     parsed_values = _normalize_values(raw_values)
     _validate_required_keys(descriptor, parsed_values)
     _validate_startup_contract(descriptor, parsed_values, reporting=reporting)

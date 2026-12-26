@@ -1,9 +1,10 @@
 param(
     [string]$Workflow = "export_lc_sc",
-    [string]$Config = "D:\customs-automation\workflow.toml",
-    [string]$DocumentRootBase = "D:\customs-automation\documents-live-click",
-    [string]$LauncherLogRoot = "D:\customs-automation\reports\launcher_logs",
+    [string]$Config = "",
+    [string]$DocumentRootBase = "",
+    [string]$LauncherLogRoot = "",
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
+    [switch]$PreviewCommand,
     [switch]$SkipReadiness,
     [switch]$PauseAtEnd
 )
@@ -14,8 +15,8 @@ function Write-Section {
     param([string]$Text)
     Write-Host ""
     Write-Host "=== $Text ===" -ForegroundColor Cyan
-    Add-Content -Path $script:LauncherLogPath -Value ""
-    Add-Content -Path $script:LauncherLogPath -Value "=== $Text ==="
+    Add-Content -LiteralPath $script:LauncherLogPath -Value ""
+    Add-Content -LiteralPath $script:LauncherLogPath -Value "=== $Text ==="
 }
 
 . (Join-Path $PSScriptRoot "workflow_result.ps1")
@@ -26,7 +27,7 @@ function Write-LauncherLine {
         [string]$Color = "Gray"
     )
     Write-Host $Text -ForegroundColor $Color
-    Add-Content -Path $script:LauncherLogPath -Value $Text
+    Add-Content -LiteralPath $script:LauncherLogPath -Value $Text
 }
 
 function Normalize-LauncherText {
@@ -119,7 +120,7 @@ function Invoke-ProjectJsonCommand {
 
     if ($outputText) {
         Write-Host $outputText
-        Add-Content -Path $script:LauncherLogPath -Value $outputText
+        Add-Content -LiteralPath $script:LauncherLogPath -Value $outputText
     }
 
     if (-not $AllowFailure -and $exitCode -ne 0) {
@@ -142,17 +143,32 @@ function Finish-Script {
     exit $ExitCode
 }
 
-$timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
-$documentRoot = $DocumentRootBase
+. (Join-Path $PSScriptRoot "launcher_paths.ps1")
+try {
+    $paths = Get-LauncherPaths -RepoRoot $RepoRoot -Config $Config -Log $LauncherLogRoot `
+        -Workflow $Workflow -Document $DocumentRootBase
+} catch {
+    Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
+    if ($PreviewCommand) { exit 1 }
+    Finish-Script 1
+}
+if ($PreviewCommand) {
+    $paths | ConvertTo-Json
+    exit 0
+}
+$Config = $paths.config
+$LauncherLogRoot = $paths.launcher_log_root
+$timestamp = (Get-Date -Format "yyyyMMdd-HHmmss") + "-" + [guid]::NewGuid().ToString("N")
+$documentRoot = $paths.document_root
 $isBBDashboardWorkflow = $Workflow -eq "bb_dashboard_verification"
-New-Item -ItemType Directory -Force -Path $documentRoot | Out-Null
+if (-not $isBBDashboardWorkflow) { New-Item -ItemType Directory -Force -Path $documentRoot | Out-Null }
 New-Item -ItemType Directory -Force -Path $LauncherLogRoot | Out-Null
 $script:LauncherLogPath = Join-Path $LauncherLogRoot ("{0}.{1}.log" -f $Workflow, $timestamp)
-New-Item -ItemType File -Force -Path $script:LauncherLogPath | Out-Null
+New-Item -ItemType File -Path $script:LauncherLogPath | Out-Null
 
 Write-LauncherLine "Workflow: $Workflow" "Cyan"
 Write-LauncherLine "Config: $Config" "Cyan"
-Write-LauncherLine "Document root: $documentRoot" "Cyan"
+if (-not $isBBDashboardWorkflow) { Write-LauncherLine "Document root: $documentRoot" "Cyan" }
 Write-LauncherLine "Launcher log: $script:LauncherLogPath" "Cyan"
 
 Push-Location $RepoRoot
@@ -361,16 +377,16 @@ try {
 catch {
     Write-Host ""
     Write-Host "[ERROR] Launcher error: $($_.Exception.Message)" -ForegroundColor Red
-    Add-Content -Path $script:LauncherLogPath -Value ""
-    Add-Content -Path $script:LauncherLogPath -Value "Launcher error: $($_.Exception.Message)"
-    Add-Content -Path $script:LauncherLogPath -Value "Script stack trace:"
-    Add-Content -Path $script:LauncherLogPath -Value ($_ | Out-String)
+    Add-Content -LiteralPath $script:LauncherLogPath -Value ""
+    Add-Content -LiteralPath $script:LauncherLogPath -Value "Launcher error: $($_.Exception.Message)"
+    Add-Content -LiteralPath $script:LauncherLogPath -Value "Script stack trace:"
+    Add-Content -LiteralPath $script:LauncherLogPath -Value ($_ | Out-String)
 
     if ($runId) {
         Write-Host "Latest run id: $runId" -ForegroundColor Yellow
         Write-Host "Check status with:" -ForegroundColor Yellow
         Write-Host "uv run python -m project report-run-status $Workflow --config `"$Config`" --run-id `"$runId`"" -ForegroundColor Yellow
-        Add-Content -Path $script:LauncherLogPath -Value "Latest run id: $runId"
+        Add-Content -LiteralPath $script:LauncherLogPath -Value "Latest run id: $runId"
     }
 
     Write-Host "Launcher log: $script:LauncherLogPath" -ForegroundColor Yellow
