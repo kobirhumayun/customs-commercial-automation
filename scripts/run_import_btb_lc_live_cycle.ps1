@@ -210,7 +210,9 @@ function Assert-ImportPIRegisterReport {
 . (Join-Path $PSScriptRoot "launcher_paths.ps1")
 try {
     $paths = Get-LauncherPaths -RepoRoot $RepoRoot -Config $Config -Log $LauncherLogRoot `
-        -Workflow "import_btb_lc" -Launcher $LauncherPath -Document $ImportDocumentRoot -OutputDirectory $OutputDirectory
+        -Workflow "import_btb_lc" -Launcher $LauncherPath -Document $ImportDocumentRoot -OutputDirectory $OutputDirectory `
+        -Preview:$PreviewCommand
+    if ($null -eq $paths) { Finish-Script 1 }
 } catch {
     Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
     if ($PreviewCommand) { exit 1 }

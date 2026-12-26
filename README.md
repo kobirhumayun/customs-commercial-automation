@@ -119,6 +119,8 @@ In short:
 - recovery commands are exception-only
 
 ## One-Click Operator Launcher
+Save and close the selected master workbook before starting any of the five Windows launchers. Other workbooks can stay open. If the launcher warns that the file is open or in use, resolve the conflict and launch again. The startup check never saves or closes Excel. Path previews remain available while the workbook is open.
+
 Select the intended environment before launching. Existing shortcuts no longer select a fixed development drive. Start from `workflow.example.toml`, keep your local file outside source control and use absolute paths. Preserve the existing state, backup and document roots for an established environment. Never infer a deployment path from the examples.
 
 Pass `-Config` to a shortcut or set `CCA_CONFIG` in the environment inherited by the launcher. The argument wins. With neither, startup stops. Review any inherited `CCA_*` overrides before switching environments. Preview the destinations without starting a workflow, creating logs or opening a picker.

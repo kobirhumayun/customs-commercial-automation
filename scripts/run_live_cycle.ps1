@@ -146,7 +146,8 @@ function Finish-Script {
 . (Join-Path $PSScriptRoot "launcher_paths.ps1")
 try {
     $paths = Get-LauncherPaths -RepoRoot $RepoRoot -Config $Config -Log $LauncherLogRoot `
-        -Workflow $Workflow -Document $DocumentRootBase
+        -Workflow $Workflow -Document $DocumentRootBase -Preview:$PreviewCommand
+    if ($null -eq $paths) { Finish-Script 1 }
 } catch {
     Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
     if ($PreviewCommand) { exit 1 }

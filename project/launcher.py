@@ -11,6 +11,7 @@ from project.config import load_workflow_config
 from project.exceptions import ConfigError
 from project.models.enums import WorkflowId
 from project.utils.time import validate_timezone
+from project.workbook.availability import WorkbookUnavailable, require_closed_workbook
 from project.workflows.registry import get_workflow_descriptor
 
 
@@ -81,8 +82,16 @@ def main():
     parser.add_argument("workflow", choices=[w.value for w in WorkflowId])
     for key in ("config", "launcher", "document", "log", "output"):
         parser.add_argument("--" + key)
+    parser.add_argument("--check-workbook", action="store_true")
+    args = vars(parser.parse_args())
+    check_workbook = args.pop("check_workbook")
     try:
-        result = resolve_launch(**vars(parser.parse_args()))
+        result = resolve_launch(**args)
+        if check_workbook:
+            require_closed_workbook(result["workbook"])
+    except WorkbookUnavailable as exc:
+        print(str(exc))
+        return 3
     except ConfigError as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 1

@@ -69,6 +69,7 @@ from project.workbook import (
     XLWingsWorkbookSnapshotProvider,
     XLWingsWorkbookWriteSessionProvider,
 )
+from project.workbook.availability import require_closed_workbook
 from project.workflows.bootstrap import InitializedWorkflowRun, initialize_workflow_run
 from project.workflows.mail_moves import execute_mail_moves, summarize_mail_move_manual_verification
 from project.workflows.mail_move_marker_reporting import summarize_mail_move_markers
@@ -1971,6 +1972,13 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
         )
         if needs_documents:
             args.document_root = Path(config.values["document_root"])
+        if args.apply_live_writes and not args.live_workbook:
+            raise ValueError("--apply-live-writes requires --live-workbook")
+        if args.apply_live_writes and not descriptor.write_capable:
+            raise ValueError("--apply-live-writes is supported only for write-capable workflows")
+        if args.apply_live_writes:
+            locked_path = _resolve_live_workbook_path(config)
+            require_closed_workbook(locked_path)
         snapshot = _load_snapshot_if_supplied(
             snapshot_json=args.snapshot_json,
             live_outlook_snapshot=args.live_outlook_snapshot,
@@ -1980,14 +1988,9 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
         durable_batch = args.apply_live_writes and descriptor.workflow_id in {
             WorkflowId.EXPORT_LC_SC, WorkflowId.UD_IP_EXP, WorkflowId.BB_DASHBOARD_VERIFICATION,
         }
-        if args.apply_live_writes and not args.live_workbook:
-            raise ValueError("--apply-live-writes requires --live-workbook")
-        if args.apply_live_writes and not descriptor.write_capable:
-            raise ValueError("--apply-live-writes is supported only for write-capable workflows")
         if args.recovery_run_id and not args.live_workbook:
             raise ValueError("--recovery-run-id requires --live-workbook")
         if args.apply_live_writes:
-            locked_path = _resolve_live_workbook_path(config)
             locks.enter_context(workbook_lock(locked_path, config.run_artifact_root))
         if args.recovery_run_id:
             recovery_result = assess_recovery(
@@ -3018,6 +3021,8 @@ def _handle_run_import_btb_lc_file_picker(args: argparse.Namespace) -> int:
             raise ValueError("--live-erp-pi-register requires --config")
         if args.apply_live_writes and args.workbook is None:
             raise ValueError("--apply-live-writes requires --workbook")
+        if args.apply_live_writes:
+            require_closed_workbook(args.workbook)
         pi_register_provider = _load_import_pi_register_provider(
             erp_pi_report=args.erp_pi_report,
             live_erp_pi_register=args.live_erp_pi_register,
@@ -3091,6 +3096,11 @@ def _handle_run_import_btb_lc_current(args: argparse.Namespace) -> int:
             raise ValueError("Current Full Path requires --snapshot-json or --live-outlook-snapshot")
         if args.move_mails and args.live_mail_moves and args.simulate_mail_moves:
             raise ValueError("Choose either --live-mail-moves or --simulate-mail-moves, not both")
+        workbook_path = args.workbook
+        if args.workbook_json is None and workbook_path is None:
+            workbook_path = _resolve_live_workbook_path(config)
+        if args.apply_live_writes and workbook_path is not None:
+            require_closed_workbook(workbook_path)
         import_document_root = _resolve_import_document_root(args.import_document_root, config)
         destination_folder_entry_id = _resolve_import_destination_success_entry_id(
             config,
@@ -3116,9 +3126,6 @@ def _handle_run_import_btb_lc_current(args: argparse.Namespace) -> int:
                 raise ValueError("--snapshot-json requires --attachment-directory for attachment bytes")
             attachment_provider = DirectoryAttachmentContentProvider(args.attachment_directory)
 
-        workbook_path = args.workbook
-        if args.workbook_json is None and workbook_path is None:
-            workbook_path = _resolve_live_workbook_path(config)
         workbook_snapshot = load_import_workbook_snapshot(
             workbook_json=args.workbook_json,
             workbook_path=workbook_path,

@@ -547,6 +547,10 @@ Mail-level reports must include:
 Because Excel desktop adapters may fail mid-apply, write-capable workflows must use the following deterministic failure playbook.
 
 ### Workbook lock/contention handling protocol (shared, normative)
+On Windows, all five live launchers check the resolved master workbook before creating launcher logs, running readiness checks or opening the file picker. This applies even with `-SkipReadiness`. Direct CLI commands with `--apply-live-writes` check the selected workbook before Outlook, ERP, workbook acquisition and run reservation. Both Import paths check before duplicate classification. Path previews and read-only recovery inspection remain available.
+
+The check queries the Windows Running Object Table for the file and briefly requests an exclusive read handle. It never starts Excel, saves changes, closes a user's workbook or removes a lock file. A registered document, sharing conflict or failed access check stops launch with a warning and a nonzero exit. Save and close the selected workbook or resolve the access issue before launching again. No run or backup is created for this startup stop. A read-only viewer that neither registers the file nor holds an open handle may be invisible. Keep the workbook closed during execution. The existing writer lock, history checks and Excel preflight still apply after startup.
+
 All write-capable workflows must execute this preflight before `write_phase_status=prevalidating_targets`:
 1. workbook existence + write permission check
 2. conflicting-open session detection
