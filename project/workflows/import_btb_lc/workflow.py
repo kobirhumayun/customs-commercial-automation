@@ -2493,6 +2493,22 @@ def _execute_import_current_mail_moves(
             move_status="pending",
         )
         planned.append(operation)
+    if planned and not staged_write_plan:
+        # Duplicate-only runs skip the workbook write guard. Check the entire batch before transport.
+        try:
+            evidence.check_prior_delivery(planned)
+        except ArtifactError as exc:
+            return {
+                "requested": True,
+                "status": "hard_blocked",
+                "operations": [],
+                "discrepancies": [{
+                    "code": "mail_move_gate_unsatisfied",
+                    "severity": "hard_block",
+                    "message": str(exc),
+                    "details": {"run_id": run_id},
+                }],
+            }
     evidence.move_plan(planned)
     for operation in planned:
         evidence.move_marker(to_jsonable(operation))

@@ -317,6 +317,39 @@ class ImportEvidence:
         if self.workbook:
             self.verify()
 
+    def check_prior_delivery(self, operations):
+        """Move IDs include the run ID, so compare Outlook entries across Import runs."""
+        entries = {op.entry_id for op in operations}
+        for prior in self.root.parent.iterdir():
+            if prior == self.root or not prior.is_dir():
+                continue
+            plan_path = prior / "mail_move_plan.json"
+            try:
+                planned_entries = set()
+                if plan_path.exists():
+                    plan = read_json(plan_path)
+                    if not isinstance(plan, list):
+                        raise ArtifactError(f"Invalid Import move plan: {prior}")
+                    planned_entries = {op["entry_id"] for op in plan}
+                    if entries & planned_entries:
+                        verify_move_evidence(prior, read_json(prior / "run_metadata.json"))
+                elif (prior / "run_metadata.json").exists():
+                    meta = read_json(prior / "run_metadata.json")
+                    if meta.get("mail_move_operation_count") and any(
+                        mail["entry_id"] in entries for mail in meta["mail_snapshot"]
+                    ):
+                        raise ArtifactError(f"Missing Import move plan: {prior}")
+                # A missing or altered plan must not hide an existing transport attempt.
+                for op in operations:
+                    if op.entry_id in planned_entries:
+                        continue
+                    identity = build_mail_move_operation_id(prior.name, op.entry_id, op.destination_folder)
+                    marker = prior / "mail_move_markers" / f"{identity}.json"
+                    if marker.exists():
+                        raise ArtifactError(f"Import move marker without matching plan: {marker}")
+            except (ArtifactError, KeyError, TypeError, AttributeError) as exc:
+                raise ArtifactError(f"Unresolved Import mail delivery at {prior}: {exc}") from exc
+
     def move_plan(self, operations):
         if self.workbook:
             self.verify()

@@ -52,7 +52,7 @@ Every discrepancy payload should include:
 | `print_annotation_checklist_missing_or_invalid` | `hard_block` | shared | The mandatory pre-print annotation checklist artifact was missing or did not match the active print plan. |
 | `print_annotation_browser_open_failed` | `warning` | shared | The print-annotation checklist HTML was generated successfully, but the system could not open it automatically in the default browser. |
 | `dashboard_report_browser_open_failed` | `warning` | shared | The dashboard verification HTML report was generated successfully, but the system could not open it automatically in the default browser. |
-| `mail_move_gate_unsatisfied` | `hard_block` | shared | Mail moves were attempted before required upstream phases reached terminal success. |
+| `mail_move_gate_unsatisfied` | `hard_block` | shared | Required upstream phases have not reached terminal success, or Import Current Full cannot verify prior delivery before a duplicate-only move. |
 | `mail_move_marker_mismatch` | `hard_block` | shared | A persisted mail-move completion marker conflicted with the planned move identity. |
 | `mail_source_location_mismatch` | `hard_block` | shared | A planned mail was no longer in the expected source folder and had no valid completion marker. |
 | `mail_move_runtime_error` | `hard_block` | shared | A runtime error interrupted mail-move execution for a planned move operation. |
