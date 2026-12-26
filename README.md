@@ -4,6 +4,8 @@ Repository for the durable architecture, planning guidance, and eventual impleme
 
 For the shipped phase-1 operator summary, see `docs/release-notes.md`.
 
+For the Phase 6 candidate, see [regression evidence, release gates and rollback instructions](docs/phase-6h-release-readiness.md).
+
 ## Current repository contents
 - `AGENTS.md` — repository-level operating instructions for agents and contributors.
 - `PLANS.md` — phased roadmap for turning the architecture into implementation.
