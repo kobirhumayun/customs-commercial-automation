@@ -14,6 +14,7 @@ from project.storage.artifacts import RunArtifactPaths, atomic_write_text, write
 from project.utils.hashing import canonical_json_hash, sha256_file
 from project.utils.ids import build_mail_move_operation_id, build_print_completion_marker_id, build_print_group_id
 from project.utils.time import utc_timestamp, validate_timezone
+from project.workflows.recovery_history import has_print_receipt
 from project.workflows.write_evidence import BINDING, verify_binding
 
 ERRORS = (ArtifactError, OSError, ValueError, KeyError, TypeError, AttributeError)
@@ -108,7 +109,7 @@ def _printing(paths, meta, units, applicable):
                 or identity != build_print_group_id(paths.run_root.name, group["mail_id"], index)
                 or group.get("completion_marker_id") != build_print_completion_marker_id(
                     paths.run_root.name, group["mail_id"], index, hashes)
-                or not receipt.get("adapter_name") or not receipt.get("acknowledgment_mode")
+                or not has_print_receipt(receipt)
                 or not all(marker.get(k) == group.get(k) for k in ("run_id", "mail_id", "completion_marker_id",
                                                        "print_group_id", "document_path_hashes"))
                 or group.get("run_id") != paths.run_root.name or not isinstance(printed, list)

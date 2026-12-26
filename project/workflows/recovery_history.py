@@ -46,6 +46,14 @@ def workbook_owner(root: Path) -> Path | None:
     return paths[0]
 
 
+def has_print_receipt(receipt: object) -> bool:
+    """Require the submission evidence used by both completion and execution reporting."""
+    return isinstance(receipt, dict) and all(
+        isinstance(receipt.get(key), str) and receipt[key].strip()
+        for key in ("adapter_name", "acknowledgment_mode")
+    )
+
+
 def downstream_pending(root: Path, meta: dict) -> bool:
     """Check the existing plans and markers without acknowledging or executing anything."""
     workflow = WorkflowId(root.parent.name)
@@ -89,6 +97,8 @@ def downstream_pending(root: Path, meta: dict) -> bool:
                         root.name, batch.mail_id, i, batch.document_path_hashes)):
                 raise ArtifactError(f"Invalid print plan identity at {root}")
             status, marker = _check_existing_marker(path, batch)
+            if status == "matched" and not has_print_receipt(marker.get("print_execution_receipt")):
+                raise ArtifactError(f"Missing or invalid print execution receipt at {path}")
             if (status == "mismatch" or printing == "completed" and status != "matched"
                     or status == "matched" and marker.get("printed_document_path_hashes") != batch.document_path_hashes
                     or marker and (marker.get("document_path_hashes") != batch.document_path_hashes

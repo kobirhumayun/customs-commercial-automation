@@ -72,6 +72,13 @@ def build_recovery_precheck(
         )
 
     contradictions: list[dict[str, str]] = []
+    if backup_applicable:
+        for key, label in (("backup_workbook", "Backup workbook"), ("backup_hash", "Backup hash")):
+            artifact = backup_artifacts.get(key)
+            if _is_present(artifact) and artifact.get("status") == "invalid":
+                contradictions.append(_issue(
+                    f"invalid_{key}", f"{label} failed integrity validation. Verify the run-start backup before recovery."
+                ))
     if write_status == "committed" and not _is_present(core_files.get("commit_marker")):
         contradictions.append(
             _issue(

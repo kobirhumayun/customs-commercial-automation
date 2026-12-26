@@ -64,6 +64,10 @@ This status summary should include consistency signals for historical metadata g
 
 Phase 6E records BB completion once both refreshed reports have been published and the batch either committed or finished validation with no staged operations. A pending write, failed save or failed report publication leaves the timestamp unset. Opening the browser is independent of completion. BB has no print or move phase. Import never prints and only Current Full can move mail. Preserve the stored phase values. A planned print with outstanding groups remains incomplete. A finished duplicate-only run needs no workbook commit. Historical missing timestamps remain visible.
 
+For Export and UD/IP/EXP runs with a workbook binding, each completed print group needs a matching marker and a `print_execution_receipt` with a nonblank `adapter_name` and `acknowledgment_mode`. Missing or invalid receipts leave completion unresolved. Inspect the marker before taking any action. A receipt confirms submission only. Never reprint automatically to repair missing evidence.
+
+The read-only recovery precheck reports a present but invalid backup workbook or hash under `contradictions` as `invalid_backup_workbook` or `invalid_backup_hash`. Missing or empty files remain under `missing_prerequisites`. The flag `can_attempt_recovery_assessment` indicates whether the required inputs are present. It does not certify integrity or authorize recovery.
+
 ### Operator setup helper: ERP download debugging
 When the live ERP report page requires form input and export/download interaction rather than exposing a stable HTML table, operators may use the read-only debug command below to capture selectors and output artifacts:
 
