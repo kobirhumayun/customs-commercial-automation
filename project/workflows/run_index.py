@@ -5,6 +5,9 @@ from pathlib import Path
 from typing import Any
 
 from project.models import WorkflowId
+from project.workflows.recovery_history import EVIDENCE_ERRORS, recovery_reason
+from project.workflows.run_completion import completion_view
+from project.workflows.import_history import historical_imports
 from project.workflows.duplicate_handling import classify_write_disposition, summarize_duplicate_decision_reasons
 
 
@@ -13,6 +16,7 @@ def list_workflow_runs(
     run_artifact_root: Path,
     workflow_id: WorkflowId,
     limit: int = 10,
+    report_root: Path | None = None,
 ) -> dict[str, Any]:
     if limit <= 0:
         raise ValueError("Run listing limit must be greater than zero.")
@@ -26,8 +30,10 @@ def list_workflow_runs(
             for run_dir in workflow_root.iterdir()
             if run_dir.is_dir()
         ]
-        runs.sort(key=_run_index_sort_key, reverse=True)
-        runs = runs[:limit]
+    if workflow_id == WorkflowId.IMPORT_BTB_LC and report_root:
+        runs.extend(historical_imports(report_root, run_artifact_root).values())
+    runs.sort(key=_run_index_sort_key, reverse=True)
+    runs = runs[:limit]
 
     return {
         "workflow_id": workflow_id.value,
@@ -39,18 +45,33 @@ def list_workflow_runs(
     }
 
 
+def unresolved_runs(run_artifact_root: Path, workflow_id: WorkflowId, exclude: Path | None = None):
+    """Enumerate independently of report limits and run age."""
+    folder = run_artifact_root / workflow_id.value
+    if folder.exists():
+        for run in sorted(folder.iterdir()):
+            if run.is_dir() and (exclude is None or run.resolve() != exclude.resolve()):
+                reason = recovery_reason(run)
+                if reason:
+                    yield run, reason
+
+
 def list_recovery_candidates(
     *,
     run_artifact_root: Path,
     workflow_id: WorkflowId,
     limit: int = 10,
 ) -> dict[str, Any]:
-    payload = list_workflow_runs(
-        run_artifact_root=run_artifact_root,
-        workflow_id=workflow_id,
-        limit=max(limit, 1_000_000),
-    )
-    candidates = [run for run in payload["runs"] if _is_recovery_candidate(run)]
+    if limit <= 0:
+        raise ValueError("Run listing limit must be greater than zero.")
+    candidates = []
+    for root, reason in unresolved_runs(run_artifact_root, workflow_id):
+        try:
+            item = _load_run_index_entry(root)
+        except EVIDENCE_ERRORS as exc:
+            item = {"run_root": str(root), "metadata_status": "error", "metadata_error": str(exc)}
+        candidates.append({**item, "run_id": root.name, "recovery_reason": reason})
+    candidates.sort(key=_run_index_sort_key, reverse=True)
     candidates = candidates[:limit]
     return {
         "workflow_id": workflow_id.value,
@@ -63,6 +84,14 @@ def list_recovery_candidates(
 
 
 def _load_run_index_entry(run_dir: Path) -> dict[str, Any]:
+    try:
+        entry = _read_index_entry(run_dir)
+    except EVIDENCE_ERRORS as exc:
+        entry = {"run_root": str(run_dir), "metadata_status": "error", "metadata_error": str(exc)}
+    return {**entry, "run_id": run_dir.name, "completion": completion_view(run_dir)}
+
+
+def _read_index_entry(run_dir: Path) -> dict[str, Any]:
     metadata_path = run_dir / "run_metadata.json"
     manual_verification_path = run_dir / "document_manual_verification.json"
     discrepancies_path = run_dir / "discrepancies.jsonl"
@@ -117,6 +146,7 @@ def _load_run_index_entry(run_dir: Path) -> dict[str, Any]:
         "run_id": str(payload.get("run_id", run_dir.name)),
         "run_root": str(run_dir),
         "metadata_status": "ready",
+        "launcher_path": payload.get("launcher_path"),
         "started_at_utc": payload.get("started_at_utc"),
         "completed_at_utc": payload.get("completed_at_utc"),
         "write_phase_status": payload.get("write_phase_status"),
@@ -182,7 +212,7 @@ def _summarize_manual_verification_bundle(path: Path) -> dict[str, Any]:
 
 
 def _run_index_sort_key(item: dict[str, Any]) -> tuple[int, str, str]:
-    metadata_rank = 1 if item.get("metadata_status") == "ready" else 0
+    metadata_rank = 1 if item.get("metadata_status") in ("ready", "historical_report") else 0
     started_at_utc = str(item.get("started_at_utc") or "")
     run_id = str(item.get("run_id") or "")
     return metadata_rank, started_at_utc, run_id
@@ -278,30 +308,6 @@ def _summarize_mail_outcomes(path: Path) -> dict[str, Any]:
             "mixed_duplicate_and_new_mail_count": mixed_duplicate_and_new_mail_count,
         },
     }
-
-
-def _is_recovery_candidate(item: dict[str, Any]) -> bool:
-    if item.get("metadata_status") != "ready":
-        return False
-    write_phase_status = str(item.get("write_phase_status") or "")
-    print_phase_status = str(item.get("print_phase_status") or "")
-    mail_move_phase_status = str(item.get("mail_move_phase_status") or "")
-    return (
-        write_phase_status in {
-            "prevalidating_targets",
-            "prevalidated",
-            "applying",
-            "uncertain_not_committed",
-        }
-        or print_phase_status in {
-            "printing",
-            "uncertain_incomplete",
-        }
-        or mail_move_phase_status in {
-            "moving",
-            "uncertain_incomplete",
-        }
-    )
 
 
 def _count_jsonl_records(path: Path) -> int:

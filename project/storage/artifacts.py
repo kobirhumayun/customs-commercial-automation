@@ -40,6 +40,7 @@ def create_run_artifact_layout(
     backup_root: Path,
     workflow_id: str,
     run_id: str,
+    create: bool = True,
 ) -> RunArtifactPaths:
     run_root = run_artifact_root / workflow_id / run_id
     backup_run_root = backup_root / workflow_id / run_id
@@ -63,6 +64,8 @@ def create_run_artifact_layout(
         backup_workbook_path=backup_run_root / "master_workbook_backup.xlsx",
         backup_hash_path=backup_run_root / "backup_hash.txt",
     )
+    if not create:
+        return paths
     for directory in (
         run_root,
         backup_run_root,

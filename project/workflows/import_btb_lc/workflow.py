@@ -6,18 +6,20 @@ import re
 import shutil
 import webbrowser
 from html import escape
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 from project.erp import EmptyImportPIRegisterProvider, ImportPIRegisterProvider
 from project.erp.import_pi import format_import_pi_decimal, parse_import_pi_decimal
+from project.exceptions import ArtifactError
+from project.reporting.execution import publish_execution, render_import_execution
 from project.models import EmailMessage, MailMoveOperation, WorkflowId, WriteOperation
 from project.outlook import MailMoveProvider
 from project.storage import AttachmentContentProvider
-from project.storage.artifacts import atomic_write_text
+from project.storage.artifacts import atomic_write_text, write_json
 from project.utils.hashing import canonical_json_hash, sha256_file
 from project.utils.ids import build_mail_move_operation_id, build_write_operation_id
 from project.utils.json import pretty_json_dumps, to_jsonable
@@ -30,6 +32,8 @@ from project.workbook import (
     XLWingsWorkbookMutationProvider,
     XLWingsWorkbookSnapshotProvider,
 )
+from project.workflows.import_btb_lc.evidence import ImportEvidence, confirmed_delivery, publish_once
+from project.workflows.write_guard import check_before_write, protect_import_writer
 from project.workflows.import_btb_lc.extraction import (
     IMPORT_BTB_LC_EXTRACTION_SCHEMA_VERSION,
     IMPORT_BTB_LC_REPORT_SCHEMA_VERSION,
@@ -128,12 +132,16 @@ class DirectoryAttachmentContentProvider:
         shutil.copy2(source_path, destination_path)
 
 
+@protect_import_writer
 def run_import_btb_lc_file_picker(
     *,
     input_path: Path | Iterable[Path],
     output_directory: Path,
     workbook_snapshot: WorkbookSnapshot,
     run_id: str,
+    run_artifact_root: Path | None = None,
+    backup_root: Path | None = None,
+    config_path: Path | None = None,
     import_document_root: Path | None = None,
     state_timezone: str = "Asia/Dhaka",
     apply_live_writes: bool = False,
@@ -152,8 +160,24 @@ def run_import_btb_lc_file_picker(
         input_path,
         import_document_root=import_document_root,
     )
+    if apply_live_writes and workbook_path is None:
+        raise ValueError("--apply-live-writes requires --workbook")
+    evidence = ImportEvidence(
+        output=output_directory, run_id=run_id, launcher="file_picker", timezone=state_timezone,
+        workbook=workbook_path if apply_live_writes else None, inputs=resolved_inputs,
+        run_artifact_root=run_artifact_root, backup_root=backup_root,
+    )
     for index, source in enumerate(resolved_inputs):
-        artifact = _load_or_extract_artifact(source, extraction_directory=extraction_directory)
+        directory = evidence.root / "extraction" / f"{index:04d}"
+        directory.mkdir()
+        artifact = _load_or_extract_artifact(source, extraction_directory=directory)
+        extracted = directory / f"{source.name}.import-btb-lc.json"
+        if source.suffix.casefold() == ".json":
+            write_json(extracted, artifact)
+        else:
+            publish_once(extracted, extraction_directory / extracted.name)
+        evidence.inputs[index]["extraction_artifact_path"] = str(extracted)
+        evidence.inputs[index]["extraction_sha256"] = sha256_file(extracted)
         documents.append(
             _document_from_artifact(
                 artifact=artifact,
@@ -170,23 +194,9 @@ def run_import_btb_lc_file_picker(
     )
     report = dict(allocation.workflow_report)
     report["state_timezone"] = state_timezone
-    write_execution = {
-        "requested": bool(apply_live_writes),
-        "status": "not_requested",
-        "target_probes": [],
-        "commit_marker": None,
-        "discrepancies": [],
-    }
-    if apply_live_writes:
-        if workbook_path is None:
-            raise ValueError("--apply-live-writes requires --workbook")
-        write_execution = execute_import_btb_lc_writes(
-            run_id=run_id,
-            workbook_snapshot=workbook_snapshot,
-            staged_write_plan=allocation.staged_write_plan,
-            workbook_path=workbook_path,
-            mutation_session_provider=mutation_session_provider,
-        )
+    evidence.snapshot()
+    write_execution = _write_import_batch(evidence, report, allocation, workbook_snapshot, mutation_session_provider,
+                                          config_path)
     report["write_execution"] = write_execution
     report["overall_decision"] = _overall_decision_from_document_outcomes(
         report["document_outcomes"],
@@ -197,11 +207,9 @@ def run_import_btb_lc_file_picker(
         to_jsonable(allocation.staged_write_plan)
     )
 
-    output_path = output_directory / f"{run_id}.import-btb-lc.workflow.json"
-    atomic_write_text(output_path, pretty_json_dumps(report))
-    html_path = output_directory / f"{run_id}.import-btb-lc.workflow.html"
-    atomic_write_text(html_path, render_import_btb_lc_html_report(report))
+    output_path, html_path = _publish_import_report(evidence, report)
     summary = {
+        "execution_summary": report["execution_summary"],
         "schema_id": IMPORT_BTB_LC_WORKFLOW_SCHEMA_ID,
         "schema_version": IMPORT_BTB_LC_WORKFLOW_SCHEMA_VERSION,
         "report_schema_version": IMPORT_BTB_LC_REPORT_SCHEMA_VERSION,
@@ -221,6 +229,7 @@ def run_import_btb_lc_file_picker(
     return summary
 
 
+@protect_import_writer
 def run_import_btb_lc_current_full(
     *,
     mail_snapshot: list[EmailMessage],
@@ -229,6 +238,9 @@ def run_import_btb_lc_current_full(
     workbook_snapshot: WorkbookSnapshot,
     import_document_root: Path,
     run_id: str,
+    run_artifact_root: Path | None = None,
+    backup_root: Path | None = None,
+    config_path: Path | None = None,
     state_timezone: str = "Asia/Dhaka",
     source_folder_entry_id: str | None = None,
     destination_folder_entry_id: str | None = None,
@@ -241,10 +253,18 @@ def run_import_btb_lc_current_full(
     pi_register_provider: ImportPIRegisterProvider | None = None,
 ) -> dict[str, object]:
     output_directory.mkdir(parents=True, exist_ok=True)
-    source_documents_root = output_directory / "source_documents"
-    extraction_directory = output_directory / "extraction"
-    source_documents_root.mkdir(parents=True, exist_ok=True)
-    extraction_directory.mkdir(parents=True, exist_ok=True)
+    if apply_live_writes and workbook_path is None:
+        raise ValueError("--apply-live-writes requires --workbook")
+    evidence = ImportEvidence(
+        output=output_directory, run_id=run_id, launcher="current_full", timezone=state_timezone,
+        workbook=workbook_path if apply_live_writes else None, mails=mail_snapshot,
+        run_artifact_root=run_artifact_root, backup_root=backup_root,
+        source_folder=source_folder_entry_id, destination_folder=destination_folder_entry_id,
+    )
+    evidence.update(mail_moves_requested=move_mails)
+    source_documents_root = evidence.root / "source_documents"
+    extraction_directory = evidence.root / "extraction"
+    source_documents_root.mkdir()
 
     keywords = load_import_relevance_keywords()
     relevance_by_mail_id = {
@@ -282,6 +302,10 @@ def run_import_btb_lc_current_full(
                 / f"{attachment.attachment_index:03d}"
                 / attachment.normalized_filename
             )
+            expected_parent = source_documents_root / mail.mail_id / f"{attachment.attachment_index:03d}"
+            if (saved_path.exists() or not saved_path.resolve().is_relative_to(source_documents_root.resolve())
+                    or saved_path.resolve().parent != expected_parent.resolve()):
+                raise ArtifactError(f"Invalid attachment evidence path: {saved_path}")
             saved_path.parent.mkdir(parents=True, exist_ok=True)
             try:
                 attachment_provider.save_attachment(
@@ -289,17 +313,37 @@ def run_import_btb_lc_current_full(
                     attachment_index=attachment.attachment_index,
                     destination_path=saved_path,
                 )
+                lineage = {
+                    "mail_id": mail.mail_id, "attachment_index": attachment.attachment_index,
+                    "source_path": str(saved_path), "file_sha256": sha256_file(saved_path),
+                }
+                evidence.inputs.append(lineage)
+                evidence.snapshot()
+                legacy_path = output_directory / saved_path.relative_to(evidence.root)
+                published_source = publish_once(saved_path, legacy_path)
                 artifact = extract_import_btb_lc_pdf(
                     pdf_path=saved_path,
                     page_provider=page_provider,
                 )
                 extraction_path = extraction_directory / f"{mail.mail_id}.{attachment.attachment_index:03d}.{saved_path.name}.import-btb-lc.json"
                 atomic_write_text(extraction_path, pretty_json_dumps(artifact))
+                lineage["extraction_artifact_path"] = str(extraction_path)
+                lineage["extraction_sha256"] = sha256_file(extraction_path)
+                # The legacy logical path participates in the document ID and plan hash.
+                legacy_artifact = {**artifact, "source": {**artifact["source"], "path": str(legacy_path.resolve())}}
+                legacy_extraction = output_directory / "extraction" / extraction_path.name
+                legacy_extraction.parent.mkdir(exist_ok=True)
+                if not legacy_extraction.exists() and published_source == legacy_path:
+                    atomic_write_text(legacy_extraction, pretty_json_dumps(legacy_artifact))
+                else:
+                    legacy_extraction = extraction_path
                 document = _document_from_artifact(
-                    artifact=artifact,
+                    artifact=legacy_artifact,
                     snapshot_index=mail.snapshot_index,
                     attachment_index=attachment.attachment_index,
                 )
+                if published_source != legacy_path:
+                    document = replace(document, source_path=str(published_source))
                 documents.append(document)
                 document_mail_id[document.document_id] = mail.mail_id
                 promotion = _promote_import_document_if_valid(
@@ -307,13 +351,15 @@ def run_import_btb_lc_current_full(
                     artifact=artifact,
                     import_document_root=import_document_root,
                 )
+                lineage["promotion"] = promotion
+                evidence.snapshot()
                 acquisition_records.append(
                     {
                         "mail_id": mail.mail_id,
                         "attachment_index": attachment.attachment_index,
                         "attachment_name": attachment.attachment_name,
-                        "source_evidence_path": str(saved_path.resolve()),
-                        "extraction_artifact_path": str(extraction_path.resolve()),
+                        "source_evidence_path": str(published_source.resolve()),
+                        "extraction_artifact_path": str(legacy_extraction.resolve()),
                         "promotion": promotion,
                     }
                 )
@@ -326,6 +372,8 @@ def run_import_btb_lc_current_full(
                             details=dict(promotion),
                         )
                     )
+            except ArtifactError:
+                raise
             except Exception as exc:
                 acquisition_discrepancies.append(
                     _mail_discrepancy(
@@ -355,24 +403,6 @@ def run_import_btb_lc_current_full(
     report["acquisition_discrepancies"] = acquisition_discrepancies
     report["document_mail_index"] = dict(document_mail_id)
 
-    write_execution = {
-        "requested": bool(apply_live_writes),
-        "status": "not_requested",
-        "target_probes": [],
-        "commit_marker": None,
-        "discrepancies": [],
-    }
-    if apply_live_writes:
-        if workbook_path is None:
-            raise ValueError("--apply-live-writes requires --workbook")
-        write_execution = execute_import_btb_lc_writes(
-            run_id=run_id,
-            workbook_snapshot=workbook_snapshot,
-            staged_write_plan=allocation.staged_write_plan,
-            workbook_path=workbook_path,
-            mutation_session_provider=mutation_session_provider,
-        )
-    report["write_execution"] = write_execution
     mail_outcomes = _build_current_full_mail_outcomes(
         mail_snapshot=mail_snapshot,
         relevance_by_mail_id=relevance_by_mail_id,
@@ -381,17 +411,26 @@ def run_import_btb_lc_current_full(
         acquisition_discrepancies=acquisition_discrepancies,
         run_id=run_id,
     )
-    mail_move = _execute_import_current_mail_moves(
-        run_id=run_id,
-        mail_outcomes=mail_outcomes,
-        source_folder_entry_id=source_folder_entry_id,
-        destination_folder_entry_id=destination_folder_entry_id,
-        move_mails=move_mails,
-        mail_move_provider=mail_move_provider,
-        write_execution=write_execution,
-        staged_write_plan=allocation.staged_write_plan,
-    )
     report["mail_outcomes"] = mail_outcomes
+    write_execution = _write_import_batch(evidence, report, allocation, workbook_snapshot, mutation_session_provider,
+                                          config_path)
+    report["write_execution"] = write_execution
+    try:
+        mail_move = _execute_import_current_mail_moves(
+            evidence=evidence,
+            run_id=run_id,
+            mail_outcomes=mail_outcomes,
+            source_folder_entry_id=source_folder_entry_id,
+            destination_folder_entry_id=destination_folder_entry_id,
+            move_mails=move_mails,
+            mail_move_provider=mail_move_provider,
+            write_execution=write_execution,
+            staged_write_plan=allocation.staged_write_plan,
+        )
+        evidence.moved(mail_move)
+    except (ArtifactError, OSError):
+        publish_execution(evidence.paths, report=report)
+        raise
     report["mail_move"] = mail_move
     report["overall_decision"] = _current_full_overall_decision(
         mail_outcomes=mail_outcomes,
@@ -401,11 +440,9 @@ def run_import_btb_lc_current_full(
     report["completed_at_utc"] = utc_timestamp()
     report["staged_write_plan_hash"] = canonical_json_hash(to_jsonable(allocation.staged_write_plan))
 
-    output_path = output_directory / f"{run_id}.import-btb-lc.current-full.json"
-    atomic_write_text(output_path, pretty_json_dumps(report))
-    html_path = output_directory / f"{run_id}.import-btb-lc.current-full.html"
-    atomic_write_text(html_path, render_import_btb_lc_html_report(report))
+    output_path, html_path = _publish_import_report(evidence, report)
     return {
+        "execution_summary": report["execution_summary"],
         "schema_id": IMPORT_BTB_LC_WORKFLOW_SCHEMA_ID,
         "schema_version": IMPORT_BTB_LC_WORKFLOW_SCHEMA_VERSION,
         "report_schema_version": IMPORT_BTB_LC_REPORT_SCHEMA_VERSION,
@@ -562,6 +599,43 @@ def resolve_import_btb_lc_header_mapping(
     )
 
 
+def _publish_import_report(evidence: ImportEvidence, report: dict) -> tuple[Path, Path]:
+    report["execution_summary"] = publish_execution(evidence.paths, report=report)
+    write_json(evidence.root / "import_btb_lc_report.json", report)
+    atomic_write_text(evidence.json_path, pretty_json_dumps(report))
+    html = render_import_btb_lc_html_report(report)
+    atomic_write_text(evidence.root / "import_btb_lc_report.html", html)
+    atomic_write_text(evidence.html_path, html)
+    evidence.complete(report)
+    return evidence.json_path, evidence.html_path
+
+
+def _write_import_batch(evidence, report, allocation, snapshot, provider, config_path):
+    try:
+        evidence.prepare(report, allocation.staged_write_plan)
+        if evidence.workbook is None:
+            result = {"requested": False, "status": "not_requested", "target_probes": [],
+                      "commit_marker": None, "discrepancies": []}
+        else:
+            if allocation.staged_write_plan:
+                check_before_write(paths=evidence.paths, workbook=evidence.workbook, snapshot=snapshot,
+                                   config_path=config_path)
+            result = execute_import_btb_lc_writes(
+                run_id=report["run_id"], workbook_snapshot=snapshot,
+                staged_write_plan=allocation.staged_write_plan, workbook_path=evidence.workbook,
+                mutation_session_provider=provider, evidence=evidence,
+                before_apply=lambda live: check_before_write(
+                    paths=evidence.paths, workbook=evidence.workbook, snapshot=live,
+                    config_path=config_path, repeat=True),
+            )
+        evidence.written(result)
+        return result
+    except Exception as exc:
+        evidence.fail(exc)
+        publish_execution(evidence.paths, report=report)
+        raise
+
+
 def execute_import_btb_lc_writes(
     *,
     run_id: str,
@@ -569,6 +643,8 @@ def execute_import_btb_lc_writes(
     staged_write_plan: list[WriteOperation],
     workbook_path: Path,
     mutation_session_provider: WorkbookMutationSessionProvider | None = None,
+    evidence: ImportEvidence | None = None,
+    before_apply: Callable[[WorkbookSnapshot], None] | None = None,
 ) -> dict[str, object]:
     if not staged_write_plan:
         return {
@@ -595,6 +671,8 @@ def execute_import_btb_lc_writes(
             ],
         }
     provider = mutation_session_provider or XLWingsWorkbookMutationProvider(workbook_path)
+    if evidence:
+        evidence.update(write_phase_status="prevalidating_targets")
     open_result = provider.open_write_session(operator_context=None)
     if open_result.discrepancy_code is not None or open_result.session is None:
         return {
@@ -624,6 +702,10 @@ def execute_import_btb_lc_writes(
             staged_write_plan=staged_write_plan,
         )
         probes.extend(prevalidation["target_probes"])
+        if before_apply and not prevalidation["discrepancies"]:
+            before_apply(live_snapshot)
+        if evidence:
+            evidence.prevalidated(probes, not prevalidation["discrepancies"])
         if prevalidation["discrepancies"]:
             return {
                 "requested": True,
@@ -652,6 +734,8 @@ def execute_import_btb_lc_writes(
             staged_write_plan=staged_write_plan,
         )
         probes.extend(post_probes)
+        if evidence:
+            evidence.post_probes(probes)
         mismatches = [probe for probe in post_probes if probe["classification"] != "matches_post_write"]
         if mismatches:
             return {
@@ -895,6 +979,7 @@ def render_import_btb_lc_html_report(report: dict[str, object]) -> str:
         "    <h1>Workflow Dashboard: import_btb_lc</h1>\n"
         f"    <p class=\"meta\">Generated at: {escape(generated_at_display)} ({escape(state_timezone)})</p>\n"
         f"{_render_import_report_key_value_section('Snapshot', snapshot_rows)}\n"
+        f"{render_import_execution(report)}\n"
         f"{_render_import_report_key_value_section('Summary', summary_rows)}\n"
         "    <section class=\"section documents-section\">\n"
         "      <h2 class=\"sticky-section-title\">Documents</h2>\n"
@@ -1922,7 +2007,7 @@ def _import_report_snapshot_rows(
         ("Workflow ID", report.get("workflow_id", "")),
         ("Schema", f"{report.get('schema_id', '')} {report.get('schema_version', '')}".strip()),
         ("Report Schema", report.get("report_schema_version", "")),
-        ("Launcher Path", report.get("launcher_path", "")),
+        ("Launcher Path", report.get("launcher_path") or (report.get("execution_summary") or {}).get("launcher", "unknown")),
         ("Generated At", f"{generated_at_display} ({state_timezone})"),
         ("Overall Decision", report.get("overall_decision", "")),
     ]
@@ -2333,6 +2418,7 @@ def _mail_discrepancy(
 
 def _execute_import_current_mail_moves(
     *,
+    evidence: ImportEvidence,
     run_id: str,
     mail_outcomes: list[dict[str, object]],
     source_folder_entry_id: str | None,
@@ -2388,6 +2474,7 @@ def _execute_import_current_mail_moves(
                 }
             ],
         }
+    planned = []
     for outcome in mail_outcomes:
         if not outcome.get("eligible_for_mail_move"):
             continue
@@ -2405,9 +2492,35 @@ def _execute_import_current_mail_moves(
             moved_at_utc=None,
             move_status="pending",
         )
+        planned.append(operation)
+    if planned and not staged_write_plan:
+        # Duplicate-only runs skip the workbook write guard. Check the entire batch before transport.
+        try:
+            evidence.check_prior_delivery(planned)
+        except ArtifactError as exc:
+            return {
+                "requested": True,
+                "status": "hard_blocked",
+                "operations": [],
+                "discrepancies": [{
+                    "code": "mail_move_gate_unsatisfied",
+                    "severity": "hard_block",
+                    "message": str(exc),
+                    "details": {"run_id": run_id},
+                }],
+            }
+    evidence.move_plan(planned)
+    for operation in planned:
+        evidence.move_marker(to_jsonable(operation))
+        receipt = None
         try:
             receipt = mail_move_provider.move_mail(operation)
+            if not confirmed_delivery(to_jsonable(operation), to_jsonable(receipt)):
+                raise RuntimeError("Import mail delivery was not confirmed by a matching destination receipt.")
         except Exception as exc:
+            evidence.move_marker({**to_jsonable(operation), "move_status": "uncertain_incomplete",
+                                  "move_execution_receipt": to_jsonable(receipt),
+                                  "error": str(exc), "failed_at_utc": utc_timestamp()})
             return {
                 "requested": True,
                 "status": "uncertain_incomplete",
@@ -2417,7 +2530,7 @@ def _execute_import_current_mail_moves(
                         "code": "mail_move_runtime_error",
                         "severity": "hard_block",
                         "message": "A runtime error interrupted import mail movement.",
-                        "details": {"mail_id": outcome["mail_id"], "error": str(exc)},
+                        "details": {"mail_id": operation.mail_id, "error": str(exc)},
                     }
                 ],
             }
@@ -2429,6 +2542,7 @@ def _execute_import_current_mail_moves(
                 "moved_at_utc": utc_timestamp(),
             }
         )
+        evidence.move_marker(operations[-1])
     return {
         "requested": True,
         "status": "completed",

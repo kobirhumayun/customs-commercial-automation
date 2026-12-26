@@ -4,6 +4,8 @@ Repository for the durable architecture, planning guidance, and eventual impleme
 
 For the shipped phase-1 operator summary, see `docs/release-notes.md`.
 
+For the Phase 6 candidate, see [regression evidence, release gates and rollback instructions](docs/phase-6h-release-readiness.md).
+
 ## Current repository contents
 - `AGENTS.md` — repository-level operating instructions for agents and contributors.
 - `PLANS.md` — phased roadmap for turning the architecture into implementation.
@@ -117,7 +119,24 @@ In short:
 - recovery commands are exception-only
 
 ## One-Click Operator Launcher
-For daily use on Windows, operators can launch the full happy-path cycle with the bundled scripts:
+Select the intended environment before launching. Existing shortcuts no longer select a fixed development drive. Start from `workflow.example.toml`, keep your local file outside source control and use absolute paths. Preserve the existing state, backup and document roots for an established environment. Never infer a deployment path from the examples.
+
+Pass `-Config` to a shortcut or set `CCA_CONFIG` in the environment inherited by the launcher. The argument wins. With neither, startup stops. Review any inherited `CCA_*` overrides before switching environments. Preview the destinations without starting a workflow, creating logs or opening a picker.
+
+```powershell
+$env:CCA_CONFIG = Read-Host "Absolute path to the intended TOML file"
+.\scripts\run_export_lc_sc_live_cycle.cmd -PreviewCommand
+.\scripts\run_ud_ip_exp_live_cycle.cmd -PreviewCommand
+.\scripts\run_bb_dashboard_verification_live_cycle.cmd -PreviewCommand
+.\scripts\run_import_btb_lc_current_live.cmd -PreviewCommand
+.\scripts\run_import_btb_lc_file_picker_live.cmd -Config "$env:CCA_CONFIG" -PreviewCommand
+```
+
+Verify the workbook, state, backup, document and report destinations for the selected workflow. To use another TOML for a specific workflow, pass its absolute path with `-Config`. For double-click use, configure the shortcut arguments or provide the environment variable to Windows Explorer. A variable set only in a terminal applies to its child processes.
+
+See [launcher settings and CLI options](docs/workflows.md#selecting-a-launcher-environment) and [report lookup](docs/storage-layout.md#operator-indexes). Configured runs publish `<report_root>/<workflow_id>/[<launcher_path>/]<run_id>/index.html`. Only Import uses the launcher subdirectory. If publication fails, use the original reports and check the run status before taking any further action.
+
+For daily use on Windows, operators can launch the full cycle with the bundled scripts.
 
 - reusable PowerShell runner:
   `scripts/run_live_cycle.ps1`
@@ -148,20 +167,20 @@ For `bb_dashboard_verification`, the launcher performs:
 
 It stops safely if write or print does not complete cleanly and prints the next recovery command instead of blindly continuing.
 For `ud_ip_exp` and `export_lc_sc`, the launcher includes `generate-print-annotation-html` because the checklist artifact is a mandatory pre-print gate.
-It also writes a timestamped launcher log under `D:\customs-automation\reports\launcher_logs` so wrapper-level failures can be inspected after the window closes.
-For normal live use, the launcher now uses a stable document root such as `D:\customs-automation\documents-live-click` directly rather than creating a timestamped document-root subfolder per run. That keeps all documents for the same LC/SC under the same canonical family folder:
+After path validation, the launchers write unique logs under `<report_root>/launcher_logs` by default.
+Export and UD require a stable `document_root`. Both Import paths require `import_document_root`. BB has no document folder. Export documents keep the same canonical family hierarchy.
 `Year / Buyer Name / LC-or-SC Number / All Attachments`.
 
 If a run stops, use this read-only explanation command first. It shows the primary cause, related secondary causes, affected mail subjects, workbook row/column details, and suggested next steps:
 
 ```powershell
-uv run python -m project explain-run-failure export_lc_sc --config "D:\customs-automation\workflow.toml" --run-id "<RUN_ID>"
+uv run python -m project explain-run-failure export_lc_sc --config "$env:CCA_CONFIG" --run-id "<RUN_ID>"
 ```
 
 For `ud_ip_exp`, use the same diagnostic command with the workflow id changed:
 
 ```powershell
-uv run python -m project explain-run-failure ud_ip_exp --config "D:\customs-automation\workflow.toml" --run-id "<RUN_ID>"
+uv run python -m project explain-run-failure ud_ip_exp --config "$env:CCA_CONFIG" --run-id "<RUN_ID>"
 ```
 
 ## Final E2E Test Commands
@@ -169,8 +188,8 @@ Use this sequence for the final end-to-end release check on a fresh live mail:
 
 ```powershell
 $WORKFLOW = "export_lc_sc" # or "ud_ip_exp"
-$CONFIG = "D:\customs-automation\workflow.toml"
-$DOCROOT = "D:\customs-automation\documents-live-click"
+$CONFIG = $env:CCA_CONFIG
+$DOCROOT = Read-Host "Verified absolute document_root for this workflow"
 ```
 
 ```powershell
@@ -183,6 +202,7 @@ Copy the returned `run_id`, then run:
 ```powershell
 $RUN_ID = "<RUN_ID>"
 uv run python -m project plan-print $WORKFLOW --config $CONFIG --run-id $RUN_ID
+uv run python -m project generate-print-annotation-html $WORKFLOW --config $CONFIG --run-id $RUN_ID --live-workbook
 uv run python -m project execute-print $WORKFLOW --config $CONFIG --run-id $RUN_ID --live-print
 uv run python -m project execute-mail-moves $WORKFLOW --config $CONFIG --run-id $RUN_ID --live-outlook
 uv run python -m project report-run-status $WORKFLOW --config $CONFIG --run-id $RUN_ID
@@ -215,13 +235,13 @@ If `execute-print` returns `print_phase_status = uncertain_incomplete` but Acrob
 Use the operator acknowledgment command to record how many leading PDFs in the planned print group physically printed:
 
 ```powershell
-uv run python -m project acknowledge-partial-print export_lc_sc --config "D:\customs-automation\workflow.toml" --run-id "<RUN_ID>" --printed-count <N>
+uv run python -m project acknowledge-partial-print export_lc_sc --config "$env:CCA_CONFIG" --run-id "<RUN_ID>" --printed-count <N>
 ```
 
 Then rerun:
 
 ```powershell
-uv run python -m project execute-print export_lc_sc --config "D:\customs-automation\workflow.toml" --run-id "<RUN_ID>" --live-print
+uv run python -m project execute-print export_lc_sc --config "$env:CCA_CONFIG" --run-id "<RUN_ID>" --live-print
 ```
 
 If all planned PDFs physically printed during timeout/retry attempts, acknowledge the full count. The marker will be finalized as `completed`, and one final `execute-print` pass will close the print phase without sending any additional Acrobat submission commands.
@@ -255,13 +275,13 @@ The live ERP page currently behaves like a form-driven download flow rather than
 Example:
 
 ```powershell
-uv run python -m project inspect-erp-download export_lc_sc --config "D:\customs-automation\workflow.toml" --headed
+uv run python -m project inspect-erp-download export_lc_sc --config "$env:CCA_CONFIG" --headed
 ```
 
 Typical selector-driven run:
 
 ```powershell
-uv run python -m project inspect-erp-download export_lc_sc --config "D:\customs-automation\workflow.toml" --headed `
+uv run python -m project inspect-erp-download export_lc_sc --config "$env:CCA_CONFIG" --headed `
   --fill "#fromDate=2026-03-01" `
   --fill "#toDate=2026-03-31" `
   --submit-selector "#btnShow" `

@@ -1918,6 +1918,16 @@ def _join_distinct_row_values(
     return ", ".join(values)
 
 
+_EXECUTION_LINK = (
+    '<style>main>table {overflow-wrap:anywhere}'
+    '@media print { @page {size:A4 landscape;margin:10mm} .execution-link {display:none}'
+    'body {margin:0} .table-wrap {overflow:visible} .wide-table {width:100%;table-layout:fixed}'
+    'th,td {font-size:9pt;padding:4px} .wide-table th,.wide-table td {font-size:8pt;padding:2px} }</style>'
+    '<p class="execution-link"><a href="execution_summary.html">View execution summary</a>'
+    ' for confirmed writes, print submission and mail movement.</p>\n'
+)
+
+
 def _build_print_annotation_html(payload: dict[str, Any]) -> str:
     workflow_id = str(payload.get("workflow_id", "")).strip()
     if workflow_id == WorkflowId.EXPORT_LC_SC.value:
@@ -1979,6 +1989,7 @@ def _build_print_annotation_html(payload: dict[str, Any]) -> str:
         "<body>\n"
         "  <main>\n"
         "    <h1>Print Annotation Checklist</h1>\n"
+        f"{_EXECUTION_LINK}"
         f'    <p class="meta">Run: {escape(str(payload.get("run_id", "")))} | Workflow: {escape(str(payload.get("workflow_id", "")))} | Generated: {escape(generated_label)}</p>\n'
         "    <table>\n"
         "      <thead>\n"
@@ -2144,6 +2155,7 @@ def _build_export_print_annotation_html(payload: dict[str, Any]) -> str:
         "<body>\n"
         "  <main>\n"
         "    <h1>Print Annotation Checklist</h1>\n"
+        f"{_EXECUTION_LINK}"
         f'    <p class="meta">Run: {escape(str(payload.get("run_id", "")))} | Workflow: {escape(str(payload.get("workflow_id", "")))} | Generated: {escape(generated_label)}</p>\n'
         "    <table>\n"
         "      <thead>\n"

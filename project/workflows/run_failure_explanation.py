@@ -7,6 +7,8 @@ from typing import Any
 
 from project.models import MailOutcomeRecord, RunReport, WriteOperation
 from project.storage.artifacts import RunArtifactPaths
+from project.workflows.run_completion import completion_view
+from project.workflows.run_artifact_reporting import summarize_run_artifacts
 
 
 def build_run_failure_explanation(
@@ -58,6 +60,8 @@ def build_run_failure_explanation(
 
     return {
         "run_id": run_report.run_id,
+        "completion": completion_view(artifact_paths.run_root),
+        "artifacts": summarize_run_artifacts(artifact_paths=artifact_paths),
         "workflow_id": run_report.workflow_id.value,
         "overall_status": "attention_required" if primary_causes else "no_failure_causes_found",
         "phase_statuses": {

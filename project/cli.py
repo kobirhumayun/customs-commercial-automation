@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 from dataclasses import replace
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from project.config import load_workflow_config
+from project.reporting.execution import publish_execution
+from project.reporting.operator_index import publish_index
 from project.documents import (
     extract_saved_document_raw_report,
     JsonManifestSavedDocumentAnalysisProvider,
@@ -66,7 +69,7 @@ from project.workbook import (
     XLWingsWorkbookSnapshotProvider,
     XLWingsWorkbookWriteSessionProvider,
 )
-from project.workflows.bootstrap import initialize_workflow_run
+from project.workflows.bootstrap import InitializedWorkflowRun, initialize_workflow_run
 from project.workflows.mail_moves import execute_mail_moves, summarize_mail_move_manual_verification
 from project.workflows.mail_move_marker_reporting import summarize_mail_move_markers
 from project.workflows.transport_execution_reporting import build_transport_execution_report
@@ -123,6 +126,7 @@ from project.workflows.print_planning import (
 )
 from project.workflows.run_artifact_reporting import summarize_run_artifacts
 from project.workflows.run_index import list_recovery_candidates, list_workflow_runs
+from project.workflows.import_history import historical_imports
 from project.workflows.run_handoff_index import list_run_handoffs
 from project.workflows.workflow_handoff_index import list_workflow_handoffs
 from project.workflows.operator_queue import build_operator_queue
@@ -149,6 +153,8 @@ from project.workflows.summary_catalog import build_summary_catalog
 from project.workflows.workbook_readiness import summarize_workbook_readiness
 from project.workflows.workflow_summary import build_workflow_summary
 from project.workflows.workflow_handoff_export import build_workflow_handoff_export
+from project.workflows.write_evidence import LiveWriteEvidence
+from project.workflows.write_guard import assess_history, check_before_write, workbook_lock
 from project.workflows.write_execution import execute_live_write_batch
 from project.workflows.registry import WORKFLOW_REGISTRY, WorkflowDescriptor
 from project.workflows.validation import validate_run_snapshot
@@ -1305,7 +1311,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--older-than-days",
         type=int,
         default=30,
-        help="Minimum age in whole days before an artifact is reported as stale. Defaults to 30.",
+        help="Informational age threshold in days (default 30). Preserve artifacts for at least 90 days.",
     )
     report_retention_candidates_parser.add_argument(
         "--set",
@@ -1338,7 +1344,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--older-than-days",
         type=int,
         default=30,
-        help="Minimum age in whole days before an artifact is reported as stale. Defaults to 30.",
+        help="Informational age threshold in days (default 30). Preserve artifacts for at least 90 days.",
     )
     export_retention_summary_parser.add_argument(
         "--set",
@@ -1416,7 +1422,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--retention-days",
         type=int,
         default=30,
-        help="Retention threshold in days for the dashboard section. Defaults to 30.",
+        help="Informational age threshold in days (default 30). Preserve artifacts for at least 90 days.",
     )
     export_dashboard_markdown_parser.add_argument(
         "--set",
@@ -1467,7 +1473,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--retention-days",
         type=int,
         default=30,
-        help="Retention threshold in days for the dashboard section. Defaults to 30.",
+        help="Informational age threshold in days (default 30). Preserve artifacts for at least 90 days.",
     )
     export_dashboard_html_parser.add_argument(
         "--set",
@@ -1486,7 +1492,10 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=[workflow_id.value for workflow_id in WORKFLOW_REGISTRY],
     )
     recover_run_parser.add_argument("--config", type=Path, required=True, help="Path to the local TOML config.")
-    recover_run_parser.add_argument("--run-id", required=True, help="Prior run id to assess for recovery.")
+    recovery_target = recover_run_parser.add_mutually_exclusive_group(required=True)
+    recovery_target.add_argument("--run-id", help="Prior run id to assess for recovery.")
+    recovery_target.add_argument("--scan-history", action="store_true",
+                                 help="Compare unresolved runs across all workflows for the configured workbook.")
     recover_run_parser.add_argument(
         "--workbook-json",
         type=Path,
@@ -1914,28 +1923,97 @@ def _handle_init_run(args: argparse.Namespace) -> int:
     return 0
 
 
+class _LiveValidationERP:
+    """Keep lazy ERP reads in their original order and handle only ERP acquisition errors."""
+
+    def __init__(self, run: InitializedWorkflowRun, **options):
+        self.run = run
+        self.provider = self._acquire(_load_erp_provider, **options)
+
+    def lookup_rows(self, *, file_numbers):
+        return self._acquire(self.provider.lookup_rows, file_numbers=file_numbers)
+
+    def load_rows(self):
+        return self._acquire(self.provider.load_rows)
+
+    def _acquire(self, operation, **kwargs):
+        try:
+            return operation(**kwargs)
+        except Exception as exc:
+            paths = self.run.artifact_paths
+            try:
+                LiveWriteEvidence.stop_erp_acquisition(
+                    paths, Path(self.run.master_workbook_path), self.run.run_report, exc,
+                )
+            except (ArtifactError, OSError) as failure:
+                raise ArtifactError(f"{exc}. Could not record the ERP stop: {failure}") from exc
+            publish_execution(paths)
+            publish_index(self.run.config, paths.run_root.name)
+            raise ValueError(str(exc)) from exc
+
+
 def _handle_validate_run(args: argparse.Namespace) -> int:
+    locks = ExitStack()
     dashboard_provider = None
     report_output_json = None
     report_output_html = None
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
+        needs_documents = (
+            args.apply_live_writes and args.live_outlook_snapshot and args.document_root is None
+            and descriptor.workflow_id in (WorkflowId.EXPORT_LC_SC, WorkflowId.UD_IP_EXP)
+        )
         config = load_workflow_config(
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
+            required_document_root="document_root" if needs_documents else None,
         )
+        if needs_documents:
+            args.document_root = Path(config.values["document_root"])
         snapshot = _load_snapshot_if_supplied(
             snapshot_json=args.snapshot_json,
             live_outlook_snapshot=args.live_outlook_snapshot,
             config=config,
         )
         rule_pack = load_rule_pack(descriptor.workflow_id)
+        durable_batch = args.apply_live_writes and descriptor.workflow_id in {
+            WorkflowId.EXPORT_LC_SC, WorkflowId.UD_IP_EXP, WorkflowId.BB_DASHBOARD_VERIFICATION,
+        }
+        if args.apply_live_writes and not args.live_workbook:
+            raise ValueError("--apply-live-writes requires --live-workbook")
+        if args.apply_live_writes and not descriptor.write_capable:
+            raise ValueError("--apply-live-writes is supported only for write-capable workflows")
+        if args.recovery_run_id and not args.live_workbook:
+            raise ValueError("--recovery-run-id requires --live-workbook")
+        if args.apply_live_writes:
+            locked_path = _resolve_live_workbook_path(config)
+            locks.enter_context(workbook_lock(locked_path, config.run_artifact_root))
+        if args.recovery_run_id:
+            recovery_result = assess_recovery(
+                workflow_id=descriptor.workflow_id,
+                run_artifact_root=config.run_artifact_root,
+                backup_root=config.backup_root,
+                run_id=args.recovery_run_id,
+                workbook_snapshot=_load_workbook_snapshot(
+                    workbook_json=args.workbook_json,
+                    live_workbook=args.live_workbook,
+                    config=config,
+                ),
+                current_workbook_path=_resolve_live_workbook_path(config),
+            )
+            if args.apply_live_writes:
+                raise ValueError(
+                    f"Recovery gate for {args.recovery_run_id} returned {recovery_result.outcome}. "
+                    "A prior assessment cannot authorize a newly calculated batch. "
+                    f"Inspect the original plan at {config.run_artifact_root / descriptor.workflow_id.value / args.recovery_run_id}."
+                )
         initialized = initialize_workflow_run(
             descriptor=descriptor,
             config=config,
             rule_pack=rule_pack,
             mail_snapshot=snapshot,
+            reserve_live_plan=durable_batch,
         )
         if args.document_root is not None and not args.live_outlook_snapshot:
             raise ValueError("--document-root currently requires --live-outlook-snapshot")
@@ -1944,12 +2022,14 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
             live_workbook=args.live_workbook,
             config=config,
         )
-        erp_provider = _load_erp_provider(
+        erp_options = dict(
             erp_json=args.erp_json,
             erp_export=args.erp_export,
             live_erp=args.live_erp,
             config=config,
         )
+        erp_provider = (_LiveValidationERP(initialized, **erp_options) if durable_batch
+                        else _load_erp_provider(**erp_options))
         if descriptor.workflow_id == WorkflowId.BB_DASHBOARD_VERIFICATION:
             dashboard_provider = _load_dashboard_provider(
                 dashboard_json=args.dashboard_json,
@@ -1994,33 +2074,42 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
                     else None
                 ),
             )
-        if args.apply_live_writes and not args.live_workbook:
-            raise ValueError("--apply-live-writes requires --live-workbook")
-        if args.apply_live_writes and not descriptor.write_capable:
-            raise ValueError("--apply-live-writes is supported only for write-capable workflows")
-        if args.recovery_run_id and not args.live_workbook:
-            raise ValueError("--recovery-run-id requires --live-workbook")
-        if args.recovery_run_id:
-            recovery_result = assess_recovery(
-                workflow_id=descriptor.workflow_id,
-                run_artifact_root=config.run_artifact_root,
-                backup_root=config.backup_root,
-                run_id=args.recovery_run_id,
-                workbook_snapshot=_load_workbook_snapshot(
-                    workbook_json=args.workbook_json,
-                    live_workbook=args.live_workbook,
-                    config=config,
-                ),
-                current_workbook_path=_resolve_live_workbook_path(config),
-            )
-            if args.apply_live_writes and recovery_result.outcome != "safe_reapply_staged_writes":
-                raise ValueError(
-                    f"Recovery gate for {args.recovery_run_id} returned {recovery_result.outcome}; live writes are blocked."
+        if durable_batch:
+            workbook_path = _resolve_live_workbook_path(config)
+            evidence = LiveWriteEvidence(initialized.artifact_paths, workbook_path, validation_result)
+            try:
+                evidence.prepare()
+                if validation_result.staged_write_plan:
+                    if workbook_path.resolve() != locked_path.resolve():
+                        raise ArtifactError(f"Workbook path changed during validation: {workbook_path}")
+                    check_before_write(paths=initialized.artifact_paths, workbook=workbook_path,
+                                       snapshot=workbook_snapshot, config_path=args.config)
+                validation_result = execute_live_write_batch(
+                    validation_result=validation_result,
+                    workbook_path=workbook_path,
+                    operator_context=initialized.run_report.operator_context,
+                    run_report_persistor=evidence.record_phase,
+                    target_probe_persistor=evidence.record_probes,
+                    before_apply=lambda live: check_before_write(
+                        paths=initialized.artifact_paths, workbook=workbook_path, snapshot=live,
+                        config_path=args.config, repeat=True),
                 )
-        if args.apply_live_writes:
+                evidence.finish(validation_result)
+            except ArtifactError as exc:
+                evidence.stop(exc)
+                publish_execution(initialized.artifact_paths)
+                publish_index(config, initialized.artifact_paths.run_root.name)
+                raise
+        elif args.apply_live_writes:
+            if validation_result.staged_write_plan:
+                check_before_write(paths=initialized.artifact_paths, workbook=locked_path,
+                                   snapshot=workbook_snapshot, config_path=args.config)
             validation_result = execute_live_write_batch(
                 validation_result=validation_result,
-                workbook_path=_resolve_live_workbook_path(config),
+                workbook_path=locked_path,
+                before_apply=lambda live: check_before_write(
+                    paths=initialized.artifact_paths, workbook=locked_path, snapshot=live,
+                    config_path=args.config, repeat=True),
                 operator_context=initialized.run_report.operator_context,
                 run_report_persistor=lambda report: write_run_metadata(
                     initialized.artifact_paths, to_jsonable(report)
@@ -2035,36 +2124,38 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
                 workbook_path=_resolve_live_workbook_path(config),
                 operator_context=initialized.run_report.operator_context,
             )
-        write_run_metadata(initialized.artifact_paths, to_jsonable(validation_result.run_report))
-        write_mail_outcomes(initialized.artifact_paths, to_jsonable(validation_result.mail_outcomes))
-        write_discrepancies(
-            initialized.artifact_paths,
-            to_jsonable(validation_result.discrepancy_reports),
-        )
-        write_staged_write_plan(
-            initialized.artifact_paths,
-            to_jsonable(validation_result.staged_write_plan),
-        )
-        write_target_probes(
-            initialized.artifact_paths,
-            to_jsonable(validation_result.target_probes),
-        )
-        write_commit_marker(
-            initialized.artifact_paths,
-            to_jsonable(validation_result.commit_marker),
-        )
+        if not durable_batch:
+            paths = initialized.artifact_paths
+            write_run_metadata(paths, to_jsonable(validation_result.run_report))
+            write_mail_outcomes(paths, to_jsonable(validation_result.mail_outcomes))
+            write_discrepancies(paths, to_jsonable(validation_result.discrepancy_reports))
+            write_staged_write_plan(paths, to_jsonable(validation_result.staged_write_plan))
+            write_target_probes(paths, to_jsonable(validation_result.target_probes))
+            write_commit_marker(paths, to_jsonable(validation_result.commit_marker))
+        execution_summary = publish_execution(initialized.artifact_paths)
+        browser_opened = None
         if descriptor.workflow_id == WorkflowId.BB_DASHBOARD_VERIFICATION:
             dashboard_result = refresh_bb_dashboard_verification_report(
                 result=dashboard_result, validation_result=validation_result,
+                execution_summary=execution_summary,
             )
             report_output_json, report_output_html = persist_bb_dashboard_verification_report(
                 run_root=initialized.artifact_paths.run_root,
                 report_payload=dashboard_result.report_payload,
                 report_html=dashboard_result.report_html,
             )
+            report = validation_result.run_report
+            confirmed = dashboard_result.report_payload["workbook_write"]["commit_confirmed"]
+            no_op = report.write_phase_status == "not_started" and not validation_result.staged_write_plan
+            if report.completed_at_utc is None and (confirmed or no_op):
+                report = replace(report, completed_at_utc=utc_timestamp())
+                write_run_metadata(initialized.artifact_paths, to_jsonable(report))
+                validation_result = replace(validation_result, run_report=report)
             try:
                 open_bb_dashboard_verification_report_in_browser(html_path=report_output_html)
+                browser_opened = True
             except Exception as exc:
+                browser_opened = False
                 append_discrepancy(
                     initialized.artifact_paths,
                     to_jsonable(
@@ -2079,6 +2170,7 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 1
     finally:
+        locks.close()
         if dashboard_provider is not None:
             try:
                 dashboard_provider.close()
@@ -2087,6 +2179,8 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
 
     payload = {
         "run_id": validation_result.run_report.run_id,
+        "execution_summary": execution_summary,
+        **publish_index(config, validation_result.run_report.run_id),
         "workflow_id": validation_result.run_report.workflow_id.value,
         "rule_pack_id": validation_result.run_report.rule_pack_id,
         "rule_pack_version": validation_result.run_report.rule_pack_version,
@@ -2102,7 +2196,10 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
             else 0
         ),
     }
+    if args.recovery_run_id:
+        payload["recovery_outcome"] = recovery_result.outcome
     if report_output_json is not None and report_output_html is not None:
+        payload["html_report_opened"] = browser_opened
         payload["verification_report_json"] = str(report_output_json)
         payload["verification_report_html"] = str(report_output_html)
     print(pretty_json_dumps(payload), end="")
@@ -2113,6 +2210,7 @@ def _handle_recover_run(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -2122,8 +2220,15 @@ def _handle_recover_run(args: argparse.Namespace) -> int:
             live_workbook=args.live_workbook,
             config=config,
         )
-        if workbook_snapshot is None:
+        if workbook_snapshot is None or (args.scan_history and not (args.live_workbook or args.workbook_json)):
             raise ValueError("Recovery assessment requires --workbook-json or --live-workbook")
+        if args.scan_history:
+            findings = assess_history(runs=config.run_artifact_root, backups=config.backup_root,
+                                      workbook=_resolve_live_workbook_path(config), snapshot=workbook_snapshot,
+                                      config_path=args.config)
+            print(pretty_json_dumps({"findings": findings, "blocks_write": any(
+                item["blocks_write"] for item in findings)}), end="")
+            return 0
         recovery_result = assess_recovery(
             workflow_id=descriptor.workflow_id,
             run_artifact_root=config.run_artifact_root,
@@ -2132,7 +2237,7 @@ def _handle_recover_run(args: argparse.Namespace) -> int:
             workbook_snapshot=workbook_snapshot,
             current_workbook_path=_resolve_live_workbook_path(config),
         )
-    except (ArtifactError, ConfigError, RulePackError, ValueError) as exc:
+    except (ArtifactError, ConfigError, OSError, RulePackError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
@@ -2145,6 +2250,7 @@ def _handle_recover_run(args: argparse.Namespace) -> int:
         "staged_write_plan_hash": recovery_result.staged_write_plan_hash,
         "target_probe_count": len(recovery_result.target_probes),
         "discrepancy_count": len(recovery_result.discrepancies),
+        "discrepancies": to_jsonable(recovery_result.discrepancies),
         "details": recovery_result.details,
     }
     print(pretty_json_dumps(payload), end="")
@@ -2167,6 +2273,7 @@ def _handle_plan_print(args: argparse.Namespace) -> int:
             run_id=args.run_id,
         )
         artifact_paths = _resolve_run_artifact_paths(
+            create=True,
             run_artifact_root=config.run_artifact_root,
             backup_root=config.backup_root,
             workflow_id=descriptor.workflow_id.value,
@@ -2218,6 +2325,8 @@ def _handle_plan_print(args: argparse.Namespace) -> int:
 
     payload = {
         "run_id": planning_result.run_report.run_id,
+        "execution_summary": publish_execution(artifact_paths),
+        **publish_index(config, artifact_paths.run_root.name),
         "workflow_id": planning_result.run_report.workflow_id.value,
         "print_phase_status": planning_result.run_report.print_phase_status.value,
         "print_group_order": planning_result.run_report.print_group_order,
@@ -2279,6 +2388,7 @@ def _handle_generate_print_annotation_html(args: argparse.Namespace) -> int:
                 "Print-annotation checklist generation requires --workbook-json or --live-workbook."
             )
         artifact_paths = _resolve_run_artifact_paths(
+            create=True,
             run_artifact_root=config.run_artifact_root,
             backup_root=config.backup_root,
             workflow_id=descriptor.workflow_id.value,
@@ -2345,6 +2455,7 @@ def _handle_generate_print_annotation_html(args: argparse.Namespace) -> int:
                     )
                 ),
             )
+            publish_execution(artifact_paths)
         print(str(exc), file=sys.stderr)
         return 1
     except (ArtifactError, ConfigError, RulePackError, ValueError) as exc:
@@ -2364,6 +2475,7 @@ def _handle_generate_print_annotation_html(args: argparse.Namespace) -> int:
                     )
                 ),
             )
+            publish_execution(artifact_paths)
         print(str(exc), file=sys.stderr)
         return 1
 
@@ -2372,6 +2484,8 @@ def _handle_generate_print_annotation_html(args: argparse.Namespace) -> int:
         "workflow_id": updated_run_report.workflow_id.value,
         "print_phase_status": updated_run_report.print_phase_status.value,
         "checklist_row_count": int(result.payload.get("checklist_row_count", 0)),
+        "execution_summary": publish_execution(artifact_paths),
+        **publish_index(config, artifact_paths.run_root.name),
         "processed_document_row_count": int(result.payload.get("processed_document_row_count", 0)),
         "json_path": str(artifact_paths.print_annotation_checklist_json_path),
         "html_path": str(artifact_paths.print_annotation_checklist_html_path),
@@ -2421,6 +2535,7 @@ def _handle_execute_print(args: argparse.Namespace) -> int:
             run_id=args.run_id,
         )
         artifact_paths = _resolve_run_artifact_paths(
+            create=True,
             run_artifact_root=config.run_artifact_root,
             backup_root=config.backup_root,
             workflow_id=descriptor.workflow_id.value,
@@ -2461,6 +2576,8 @@ def _handle_execute_print(args: argparse.Namespace) -> int:
         "workflow_id": updated_run_report.workflow_id.value,
         "print_phase_status": updated_run_report.print_phase_status.value,
         "executed_group_count": len(print_batches),
+        "execution_summary": publish_execution(artifact_paths),
+        **publish_index(config, artifact_paths.run_root.name),
         "manual_verification_summary": summarize_print_batch_manual_verification(print_batches),
         "discrepancy_count": len(discrepancies),
     }
@@ -2484,6 +2601,7 @@ def _handle_acknowledge_partial_print(args: argparse.Namespace) -> int:
             run_id=args.run_id,
         )
         artifact_paths = _resolve_run_artifact_paths(
+            create=True,
             run_artifact_root=config.run_artifact_root,
             backup_root=config.backup_root,
             workflow_id=descriptor.workflow_id.value,
@@ -2495,6 +2613,8 @@ def _handle_acknowledge_partial_print(args: argparse.Namespace) -> int:
             print_group_id=args.print_group_id,
             printed_count=args.printed_count,
         )
+        payload["execution_summary"] = publish_execution(artifact_paths)
+        payload.update(publish_index(config, args.run_id))
         payload["run_id"] = args.run_id
         payload["workflow_id"] = descriptor.workflow_id.value
     except (ArtifactError, ConfigError, RulePackError, ValueError) as exc:
@@ -2743,6 +2863,7 @@ def _handle_execute_mail_moves(args: argparse.Namespace) -> int:
             run_id=args.run_id,
         )
         artifact_paths = _resolve_run_artifact_paths(
+            create=True,
             run_artifact_root=config.run_artifact_root,
             backup_root=config.backup_root,
             workflow_id=descriptor.workflow_id.value,
@@ -2802,6 +2923,8 @@ def _handle_execute_mail_moves(args: argparse.Namespace) -> int:
         "workflow_id": updated_run_report.workflow_id.value,
         "mail_move_phase_status": updated_run_report.mail_move_phase_status.value,
         "mail_move_operation_count": len(move_operations),
+        "execution_summary": publish_execution(artifact_paths),
+        **publish_index(config, artifact_paths.run_root.name),
         "manual_verification_summary": summarize_mail_move_manual_verification(updated_mail_outcomes),
         "discrepancy_count": len(discrepancies),
         "print_annotation_html_opened": print_annotation_html_opened,
@@ -2882,11 +3005,15 @@ def _handle_run_import_btb_lc_file_picker(args: argparse.Namespace) -> int:
         config = None
         if args.config is not None:
             descriptor = _descriptor_from_args(WorkflowId.IMPORT_BTB_LC.value)
+            needs_documents = args.apply_live_writes and args.import_document_root is None
             config = load_workflow_config(
                 descriptor=descriptor,
                 config_path=args.config,
                 overrides={},
+                required_document_root="import_document_root" if needs_documents else None,
             )
+            if needs_documents:
+                args.import_document_root = Path(config.values["import_document_root"])
         if args.live_erp_pi_register and config is None:
             raise ValueError("--live-erp-pi-register requires --config")
         if args.apply_live_writes and args.workbook is None:
@@ -2901,8 +3028,11 @@ def _handle_run_import_btb_lc_file_picker(args: argparse.Namespace) -> int:
             workbook_path=args.workbook,
         )
         summary = run_import_btb_lc_file_picker(
+            config_path=args.config,
             input_path=args.input,
             output_directory=args.output,
+            run_artifact_root=config.run_artifact_root if config else None,
+            backup_root=config.backup_root if config else None,
             workbook_snapshot=workbook_snapshot,
             run_id=args.run_id or build_run_id(WorkflowId.IMPORT_BTB_LC),
             import_document_root=args.import_document_root,
@@ -2911,6 +3041,7 @@ def _handle_run_import_btb_lc_file_picker(args: argparse.Namespace) -> int:
             workbook_path=args.workbook,
             pi_register_provider=pi_register_provider,
         )
+        summary.update(publish_index(config, summary["run_id"]))
         summary["html_report_open_requested"] = not args.no_open_report
         summary["html_report_opened"] = False
         if not args.no_open_report:
@@ -2935,7 +3066,7 @@ def _handle_run_import_btb_lc_file_picker(args: argparse.Namespace) -> int:
                         },
                     }
                 )
-    except (ArtifactError, OSError, ValueError) as exc:
+    except (ArtifactError, ConfigError, OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
@@ -2950,6 +3081,9 @@ def _handle_run_import_btb_lc_current(args: argparse.Namespace) -> int:
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
+            required_document_root=(
+                "import_document_root" if args.apply_live_writes and args.import_document_root is None else None
+            ),
         )
         if args.snapshot_json is not None and args.live_outlook_snapshot:
             raise ValueError("Choose either --snapshot-json or --live-outlook-snapshot, not both")
@@ -3012,9 +3146,12 @@ def _handle_run_import_btb_lc_current(args: argparse.Namespace) -> int:
                 raise ValueError("--move-mails requires --live-mail-moves or --simulate-mail-moves")
 
         summary = run_import_btb_lc_current_full(
+            config_path=args.config,
             mail_snapshot=mail_snapshot,
             attachment_provider=attachment_provider,
             output_directory=args.output,
+            run_artifact_root=config.run_artifact_root,
+            backup_root=config.backup_root,
             workbook_snapshot=workbook_snapshot,
             import_document_root=import_document_root,
             run_id=args.run_id or build_run_id(WorkflowId.IMPORT_BTB_LC),
@@ -3027,6 +3164,7 @@ def _handle_run_import_btb_lc_current(args: argparse.Namespace) -> int:
             mail_move_provider=mail_move_provider,
             pi_register_provider=pi_register_provider,
         )
+        summary.update(publish_index(config, summary["run_id"]))
         summary["html_report_open_requested"] = not args.no_open_report
         summary["html_report_opened"] = False
         if not args.no_open_report:
@@ -3398,6 +3536,7 @@ def _handle_prepare_document_verification(args: argparse.Namespace) -> int:
             run_id=args.run_id,
         )
         artifact_paths = _resolve_run_artifact_paths(
+            create=True,
             run_artifact_root=config.run_artifact_root,
             backup_root=config.backup_root,
             workflow_id=descriptor.workflow_id.value,
@@ -3437,6 +3576,7 @@ def _handle_acknowledge_document_verification(args: argparse.Namespace) -> int:
             overrides=_parse_overrides(args.overrides),
         )
         artifact_paths = _resolve_run_artifact_paths(
+            create=True,
             run_artifact_root=config.run_artifact_root,
             backup_root=config.backup_root,
             workflow_id=descriptor.workflow_id.value,
@@ -3469,6 +3609,7 @@ def _handle_report_manual_verification(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3497,14 +3638,42 @@ def _handle_report_manual_verification(args: argparse.Namespace) -> int:
     return 0
 
 
+def _report_historical_import(args, config) -> bool:
+    if args.workflow_id != WorkflowId.IMPORT_BTB_LC or (
+            config.run_artifact_root / args.workflow_id / args.run_id).is_dir():
+        return False
+    entry = historical_imports(config.report_root, config.run_artifact_root).get(args.run_id)
+    if not entry:
+        return False
+    precheck = {"recovery_readiness": "unknown", "can_attempt_recovery_assessment": False,
+                "reason": "Only historical Import reports are available. Independent recovery evidence is missing."}
+    payload = {**entry, "precheck": precheck, "artifacts": {"historical_reports": entry["report_paths"]}}
+    if args.command == "explain-run-failure":
+        payload.update(overall_status="historical_evidence_only", next_steps=[precheck["reason"]])
+    if args.command in ("export-run-summary", "export-run-handoff"):
+        handoff = args.command == "export-run-handoff"
+        default = _default_run_handoff_output_path if handoff else _default_run_summary_output_path
+        path = args.output_json or default(report_root=config.report_root, workflow_id=args.workflow_id,
+                                          run_id=args.run_id)
+        summary = {**payload, "generated_at_utc": utc_timestamp(), "run_status": entry, "recovery_precheck": precheck}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, {**payload, "run_summary": summary} if handoff else summary)
+        payload["output_json"] = str(path)
+    print(pretty_json_dumps(payload), end="")
+    return True
+
+
 def _handle_report_run_status(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
         )
+        if _report_historical_import(args, config):
+            return 0
         run_report, mail_outcomes, staged_write_plan = load_print_planning_bundle(
             run_artifact_root=config.run_artifact_root,
             workflow_id=descriptor.workflow_id,
@@ -3534,10 +3703,13 @@ def _handle_explain_run_failure(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
         )
+        if _report_historical_import(args, config):
+            return 0
         run_report, mail_outcomes, staged_write_plan = load_print_planning_bundle(
             run_artifact_root=config.run_artifact_root,
             workflow_id=descriptor.workflow_id,
@@ -3567,11 +3739,13 @@ def _handle_list_runs(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
         )
         payload = list_workflow_runs(
+            report_root=config.report_root,
             run_artifact_root=config.run_artifact_root,
             workflow_id=descriptor.workflow_id,
             limit=args.limit,
@@ -3588,10 +3762,13 @@ def _handle_report_run_artifacts(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
         )
+        if _report_historical_import(args, config):
+            return 0
         artifact_paths = _resolve_run_artifact_paths(
             run_artifact_root=config.run_artifact_root,
             backup_root=config.backup_root,
@@ -3615,6 +3792,7 @@ def _handle_report_print_markers(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3644,6 +3822,7 @@ def _handle_report_mail_move_markers(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3673,6 +3852,7 @@ def _handle_report_transport_execution(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3709,10 +3889,13 @@ def _handle_report_recovery_precheck(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
         )
+        if _report_historical_import(args, config):
+            return 0
         run_report, mail_outcomes, staged_write_plan = load_print_planning_bundle(
             run_artifact_root=config.run_artifact_root,
             workflow_id=descriptor.workflow_id,
@@ -3753,6 +3936,7 @@ def _handle_list_recovery_candidates(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3774,6 +3958,7 @@ def _handle_list_run_handoffs(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3795,6 +3980,7 @@ def _handle_list_workflow_handoffs(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3815,6 +4001,7 @@ def _handle_report_operator_queue(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3836,11 +4023,13 @@ def _handle_export_workflow_summary(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
         )
         payload = build_workflow_summary(
+            report_root=config.report_root,
             run_artifact_root=config.run_artifact_root,
             workflow_id=descriptor.workflow_id,
             recent_limit=args.recent_limit,
@@ -3874,6 +4063,7 @@ def _handle_export_workflow_handoff(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -3917,10 +4107,13 @@ def _handle_export_run_summary(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
         )
+        if _report_historical_import(args, config):
+            return 0
         run_report, mail_outcomes, staged_write_plan = load_print_planning_bundle(
             run_artifact_root=config.run_artifact_root,
             workflow_id=descriptor.workflow_id,
@@ -3968,10 +4161,13 @@ def _handle_export_run_handoff(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
         )
+        if _report_historical_import(args, config):
+            return 0
         run_report, mail_outcomes, staged_write_plan = load_print_planning_bundle(
             run_artifact_root=config.run_artifact_root,
             workflow_id=descriptor.workflow_id,
@@ -4019,6 +4215,7 @@ def _handle_export_recovery_packet(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -4057,6 +4254,7 @@ def _handle_report_retention_candidates(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -4080,6 +4278,7 @@ def _handle_export_retention_summary(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -4106,9 +4305,10 @@ def _handle_export_retention_summary(args: argparse.Namespace) -> int:
             {
                 "workflow_id": descriptor.workflow_id.value,
                 "output_json": str(output_path),
-                "stale_run_count": payload["summary_counts"]["stale_run_count"],
-                "stale_backup_count": payload["summary_counts"]["stale_backup_count"],
-                "stale_report_count": payload["summary_counts"]["stale_report_count"],
+                **payload["summary_counts"],
+                "older_than_days": payload["older_than_days"],
+                "minimum_preservation_days": payload["minimum_preservation_days"],
+                "informational_only": True,
             }
         ),
         end="",
@@ -4120,6 +4320,7 @@ def _handle_export_summary_catalog(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -4156,6 +4357,7 @@ def _handle_export_dashboard_markdown(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -4196,6 +4398,7 @@ def _handle_export_dashboard_html(args: argparse.Namespace) -> int:
     try:
         descriptor = _descriptor_from_args(args.workflow_id)
         config = load_workflow_config(
+            reporting=True,
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
@@ -4617,10 +4820,12 @@ def _build_cli_dashboard_browser_discrepancy(
     )
 
 
-def _resolve_run_artifact_paths(*, run_artifact_root: Path, backup_root: Path, workflow_id: str, run_id: str):
+def _resolve_run_artifact_paths(*, run_artifact_root: Path, backup_root: Path, workflow_id: str, run_id: str,
+                                create: bool = False):
     from project.storage import create_run_artifact_layout
 
     return create_run_artifact_layout(
+        create=create,
         run_artifact_root=run_artifact_root,
         backup_root=backup_root,
         workflow_id=workflow_id,

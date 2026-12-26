@@ -1,0 +1,42 @@
+{
+  "bb_dashboard_verification": [
+    ["Sheet1",11,8,"str", "OK",null],
+    ["Sheet1",11,3,"date", "2026-02-10", "dd/mm/yyyy"],
+    ["Sheet1",11,4,"date", "2026-03-10", "dd/mm/yyyy"],
+    ["Sheet1",12,8,"str", "OK",null],
+    ["Sheet1",12,3,"date", "2026-02-10", "dd/mm/yyyy"],
+    ["Sheet1",12,4,"date", "2026-03-10", "dd/mm/yyyy"],
+    ["Sheet1",13,8,"str", "OK (KGS)",null],
+    ["Sheet1",13,3,"date", "2026-02-11", "dd/mm/yyyy"],
+    ["Sheet1",13,4,"date", "2026-03-11", "dd/mm/yyyy"],
+    ["Sheet1",14,8,"str", "No ERP rows were available for workbook family LC-003.",null]
+  ],
+  "import_btb_lc": [
+    ["Sheet1",3,21,"str", "0742260401049",null],
+    ["Sheet1",3,20,"date", "2026-05-05", "dd/mm/yyyy"],
+    ["Sheet1",3,22,"str", "50000",null],
+    ["Sheet1",3,23,"str", "1709",null]
+  ],
+  "export_lc_sc": [
+    ["Sheet1",3,1,"str", "P/26/0042",null],
+    ["Sheet1",3,2,"str", "LC-0038",null],
+    ["Sheet1",3,3,"str", "Ananta Garments Ltd",null],
+    ["Sheet1",3,4,"str", "Abc Bank",null],
+    ["Sheet1",3,5,"str", "2026-01-10",null],
+    ["Sheet1",3,6,"str", "10000",null],
+    ["Sheet1",3,7,"str", "2026-02-01",null],
+    ["Sheet1",3,8,"str", "2026-03-01",null],
+    ["Sheet1",3,9,"str", "5000",null],
+    ["Sheet1",3,10,"str", "05",null],
+    ["Sheet1",3,11,"str", "2026-01-15",null],
+    ["Sheet1",3,12,"str", "Xyz Bank",null],
+    ["Sheet1",3,13,"str", "MLC-001",null],
+    ["Sheet1",3,14,"str", "2025-12-20",null],
+    ["Sheet1",3,34,"str", "-",null]
+  ],
+  "ud_ip_exp": [
+    ["Sheet1",11,3,"str", "BGMEA/DHK/UD/2026/5483/003",null],
+    ["Sheet1",11,7,"date", "2026-03-31", "dd/mm/yyyy"],
+    ["Sheet1",11,8,"date", "2026-04-03", "dd/mm/yyyy"]
+  ]
+}

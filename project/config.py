@@ -113,6 +113,8 @@ OPTIONAL_ENV_CONFIG_KEYS = tuple(
             "import_amount_currency",
             "import_destination_success_entry_id",
             "import_document_root",
+            "document_root",
+            "launcher_log_root",
             "import_erp_base_url",
             "import_erp_login_url",
             "import_erp_pi_register_relative_url",
@@ -204,6 +206,9 @@ def load_workflow_config(
     config_path: Path | None,
     overrides: dict[str, str] | None = None,
     environment: dict[str, str] | None = None,
+    *,
+    reporting: bool = False,
+    required_document_root: str | None = None,
 ) -> ResolvedWorkflowConfig:
     file_values = _load_config_file(config_path) if config_path else {}
     env_values = _load_environment_values(
@@ -217,9 +222,13 @@ def load_workflow_config(
         **(overrides or {}),
     }
     raw_values["workflow_id"] = descriptor.workflow_id.value
+    if required_document_root:
+        value = raw_values.get(required_document_root)
+        if not isinstance(value, str) or not value.strip() or not Path(value).is_absolute():
+            raise ConfigError(f"Specify an absolute {required_document_root} for live document storage")
     parsed_values = _normalize_values(raw_values)
     _validate_required_keys(descriptor, parsed_values)
-    _validate_startup_contract(descriptor, parsed_values)
+    _validate_startup_contract(descriptor, parsed_values, reporting=reporting)
     return ResolvedWorkflowConfig(workflow_id=descriptor.workflow_id, values=parsed_values)
 
 
@@ -287,24 +296,17 @@ def _validate_required_keys(descriptor: WorkflowDescriptor, values: dict[str, An
         raise ConfigError(f"Missing required configuration key(s): {missing_keys}")
 
 
-def _validate_startup_contract(descriptor: WorkflowDescriptor, values: dict[str, Any]) -> None:
+def _validate_startup_contract(descriptor: WorkflowDescriptor, values: dict[str, Any], *, reporting=False) -> None:
     validate_timezone(str(values["state_timezone"]))
-    _validate_existing_directory(
-        "report_root",
-        Path(values["report_root"]),
-        create_if_missing=True,
-    )
-    _validate_existing_directory(
-        "run_artifact_root",
-        Path(values["run_artifact_root"]),
-        create_if_missing=True,
-    )
-    _validate_existing_directory(
-        "backup_root",
-        Path(values["backup_root"]),
-        create_if_missing=True,
-    )
-    _validate_existing_directory("master_workbook_root", Path(values["master_workbook_root"]))
+    for key in ("report_root", "run_artifact_root", "backup_root"):
+        path = Path(values[key])
+        if reporting:
+            if path.exists() and not path.is_dir():
+                raise ConfigError(f"Configured path for '{key}' is not a directory: {path}")
+        else:
+            _validate_existing_directory(key, path, create_if_missing=True)
+    if not reporting:
+        _validate_existing_directory("master_workbook_root", Path(values["master_workbook_root"]))
 
     timeout = int(values["excel_lock_timeout_seconds"])
     if timeout <= 0:

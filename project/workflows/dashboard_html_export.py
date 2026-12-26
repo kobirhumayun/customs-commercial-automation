@@ -22,6 +22,7 @@ def build_workflow_dashboard_html(
     retention_days: int = 30,
 ) -> str:
     workflow_summary = build_workflow_summary(
+        report_root=report_root,
         run_artifact_root=run_artifact_root,
         workflow_id=workflow_id,
         recent_limit=recent_limit,
@@ -65,7 +66,10 @@ def build_workflow_dashboard_html(
             "No-write/no-op handled runs",
             workflow_summary["summary_counts"]["no_write_noop_handled_count"],
         ),
-        ("Retention stale runs", retention_summary["summary_counts"]["stale_run_count"]),
+        ("Terminal runs at reporting age", retention_summary["summary_counts"]["stale_run_count"]),
+        ("Protected runs", retention_summary["summary_counts"]["protected_run_count"]),
+        ("Protected backups", retention_summary["summary_counts"]["protected_backup_count"]),
+        ("Unmatched backups at reporting age", retention_summary["summary_counts"]["unmatched_backup_count"]),
         ("Generated summaries on disk", summary_catalog["summary_counts"]["total_summary_count"]),
     ]
 
@@ -196,7 +200,7 @@ def build_workflow_dashboard_html(
                 code_columns={0},
             ),
             _render_table_section(
-                f"Retention Candidates Older Than {retention_days} Days",
+                f"Informational age report from {retention_days} days (90-day minimum preservation, no deletion or archival)",
                 headers=["Run ID", "Age (days)", "Reason"],
                 rows=retention_rows,
                 empty_message="No stale terminal run artifacts matched the current threshold.",
