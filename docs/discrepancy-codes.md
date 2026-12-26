@@ -34,6 +34,7 @@ Every discrepancy payload should include:
 | `metadata_probe_contradiction` | `hard_block` | shared | Persisted phase metadata contradicts probe evidence. |
 | `mixed_target_probe_state` | `hard_block` | shared | Mixed `matches_pre_write`/`matches_post_write` targets. |
 | `workbook_lock_conflict` | `hard_block` | shared | Workbook lock/contention detected before write. |
+| `erp_acquisition_failed` | `hard_block` | Export, UD, BB | ERP setup or reading failed before live write planning. The verified no-write stop preserves the original reservation and backup. |
 | `workbook_open_readonly` | `hard_block` | shared | Workbook opened read-only when write required. |
 | `excel_adapter_unavailable` | `hard_block` | shared | Excel adapter unavailable after retry policy. |
 | `workbook_save_conflict` | `hard_block` | shared | Save conflict during/after write application. |

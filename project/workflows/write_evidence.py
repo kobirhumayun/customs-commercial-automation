@@ -89,6 +89,29 @@ class LiveWriteEvidence:
         write_json(paths.run_root / IDENTITY, {"workbook_path": str(workbook.resolve())})
         write_json(path, {"status": "preparing", "workbook_path": str(workbook.resolve())})
 
+    @staticmethod
+    def stop_erp_acquisition(paths: RunArtifactPaths, workbook: Path, report: RunReport, error: Exception) -> None:
+        """Close only a handled ERP failure in the still-running process, before planning."""
+        identity = {"workbook_path": str(workbook.resolve())}
+        binding = paths.run_root / BINDING
+        _require(_json(binding) == {"status": "preparing", **identity}, binding)
+        _require(_json(paths.run_root / IDENTITY) == identity, paths.run_root / IDENTITY)
+        _require(report.write_phase_status == WritePhaseStatus.NOT_STARTED
+                 and _json(paths.run_metadata_path) == to_jsonable(report), paths.run_metadata_path)
+        _require(_json(paths.staged_write_plan_path) == [], paths.staged_write_plan_path)
+        _require(_read(paths.target_probes_path) == "", paths.target_probes_path)
+        _require(_read(paths.commit_marker_path) == "", paths.commit_marker_path)
+
+        # Record the cause before releasing the reservation. Do not persist ERP credentials.
+        issue = DiscrepancyReport(
+            run_id=report.run_id, workflow_id=report.workflow_id, severity=FinalDecision.HARD_BLOCK,
+            code="erp_acquisition_failed", message="ERP acquisition failed before workbook write planning.",
+            created_at_utc=utc_timestamp(), details={"error_type": type(error).__name__},
+        )
+        persistence.append_discrepancy(paths, to_jsonable(issue))
+        stopped = replace(report, write_phase_status=WritePhaseStatus.HARD_BLOCKED_NO_WRITE)
+        persistence.write_run_metadata(paths, to_jsonable(stopped))
+
     def __init__(self, paths: RunArtifactPaths, workbook: Path, batch: ValidationBatchResult):
         self.paths = paths
         self.workbook = workbook.resolve()

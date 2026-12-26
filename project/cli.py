@@ -69,7 +69,7 @@ from project.workbook import (
     XLWingsWorkbookSnapshotProvider,
     XLWingsWorkbookWriteSessionProvider,
 )
-from project.workflows.bootstrap import initialize_workflow_run
+from project.workflows.bootstrap import InitializedWorkflowRun, initialize_workflow_run
 from project.workflows.mail_moves import execute_mail_moves, summarize_mail_move_manual_verification
 from project.workflows.mail_move_marker_reporting import summarize_mail_move_markers
 from project.workflows.transport_execution_reporting import build_transport_execution_report
@@ -1923,6 +1923,35 @@ def _handle_init_run(args: argparse.Namespace) -> int:
     return 0
 
 
+class _LiveValidationERP:
+    """Keep lazy ERP reads in their original order and handle only ERP acquisition errors."""
+
+    def __init__(self, run: InitializedWorkflowRun, **options):
+        self.run = run
+        self.provider = self._acquire(_load_erp_provider, **options)
+
+    def lookup_rows(self, *, file_numbers):
+        return self._acquire(self.provider.lookup_rows, file_numbers=file_numbers)
+
+    def load_rows(self):
+        return self._acquire(self.provider.load_rows)
+
+    def _acquire(self, operation, **kwargs):
+        try:
+            return operation(**kwargs)
+        except Exception as exc:
+            paths = self.run.artifact_paths
+            try:
+                LiveWriteEvidence.stop_erp_acquisition(
+                    paths, Path(self.run.master_workbook_path), self.run.run_report, exc,
+                )
+            except (ArtifactError, OSError) as failure:
+                raise ArtifactError(f"{exc}. Could not record the ERP stop: {failure}") from exc
+            publish_execution(paths)
+            publish_index(self.run.config, paths.run_root.name)
+            raise ValueError(str(exc)) from exc
+
+
 def _handle_validate_run(args: argparse.Namespace) -> int:
     locks = ExitStack()
     dashboard_provider = None
@@ -1993,12 +2022,14 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
             live_workbook=args.live_workbook,
             config=config,
         )
-        erp_provider = _load_erp_provider(
+        erp_options = dict(
             erp_json=args.erp_json,
             erp_export=args.erp_export,
             live_erp=args.live_erp,
             config=config,
         )
+        erp_provider = (_LiveValidationERP(initialized, **erp_options) if durable_batch
+                        else _load_erp_provider(**erp_options))
         if descriptor.workflow_id == WorkflowId.BB_DASHBOARD_VERIFICATION:
             dashboard_provider = _load_dashboard_provider(
                 dashboard_json=args.dashboard_json,

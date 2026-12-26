@@ -9,7 +9,7 @@ from project.exceptions import ArtifactError
 from project.models import MailMovePhaseStatus, PrintPhaseStatus, WorkflowId
 from project.utils.hashing import canonical_json_hash, sha256_hex_text
 from project.utils.ids import build_mail_move_operation_id, build_print_completion_marker_id, build_print_group_id
-from project.workflows.write_evidence import BINDING, IDENTITY, verify_binding
+from project.workflows.write_evidence import BINDING, IDENTITY, same_workbook, verify_binding
 
 EVIDENCE_ERRORS = (ArtifactError, OSError, ValueError, TypeError, KeyError, AttributeError)
 
@@ -21,7 +21,9 @@ def read(path: Path):
         raise ArtifactError(f"Missing or invalid recovery evidence at {path}") from exc
 
 
-def workbook_owner(root: Path) -> Path | None:
+def workbook_paths(root: Path) -> tuple[Path, ...]:
+    """Keep every absolute claim for scope checks, even when the records disagree."""
+    paths = []
     for filename in (IDENTITY, BINDING, "run_metadata.json"):
         try:
             record = read(root / filename)
@@ -29,10 +31,19 @@ def workbook_owner(root: Path) -> Path | None:
                 record = record.get("workbook_session_preflight") or {}
             name = record.get("workbook_path")
             if name and Path(name).is_absolute():
-                return Path(name)
+                paths.append(Path(name))
         except EVIDENCE_ERRORS:
             continue
-    return None
+    return tuple(dict.fromkeys(paths))
+
+
+def workbook_owner(root: Path) -> Path | None:
+    paths = workbook_paths(root)
+    if not paths:
+        return None
+    if any(not same_workbook(paths[0], path) for path in paths[1:]):
+        raise ArtifactError(f"Conflicting workbook identities at {root}: {', '.join(map(str, paths))}")
+    return paths[0]
 
 
 def downstream_pending(root: Path, meta: dict) -> bool:
@@ -123,6 +134,7 @@ def recovery_reason(root: Path) -> str | None:
         write = meta.get("write_phase_status")
         moving = meta.get("mail_move_phase_status")
         printing = meta.get("print_phase_status")
+        owner = workbook_owner(root)
         if write in ("prevalidating_targets", "prevalidated", "applying", "uncertain_not_committed"):
             return write
         if moving in ("moving", "uncertain_incomplete") or printing in ("printing", "uncertain_incomplete"):
@@ -143,7 +155,6 @@ def recovery_reason(root: Path) -> str | None:
         plan = read(root / "staged_write_plan.json")
         if not isinstance(plan, list) or canonical_json_hash(plan) != meta["staged_write_plan_hash"]:
             return f"Invalid staged plan at {root}"
-        owner = workbook_owner(root)
         if not owner:
             return f"Missing workbook identity at {root}"
         verify_binding(root, owner, meta, plan)

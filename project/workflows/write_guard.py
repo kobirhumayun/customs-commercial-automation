@@ -12,7 +12,7 @@ from project.exceptions import ArtifactError
 from project.models import WorkflowId
 from project.storage import write_json
 from project.workflows.recovery import assess_recovery
-from project.workflows.recovery_history import EVIDENCE_ERRORS, workbook_owner
+from project.workflows.recovery_history import EVIDENCE_ERRORS, workbook_paths
 from project.workflows.run_index import unresolved_runs
 from project.workflows.write_evidence import same_workbook
 
@@ -26,17 +26,17 @@ def assess_history(*, runs: Path, backups: Path, workbook: Path, snapshot,
     findings = []
     for workflow in WorkflowId:
         for root, reason in unresolved_runs(runs, workflow, exclude):
-            owner = workbook_owner(root)
-            if owner and not same_workbook(owner, workbook):
+            owners = workbook_paths(root)
+            if owners and not any(same_workbook(path, workbook) for path in owners):
                 continue
             diagnostic = f"Get-Content -LiteralPath {_quote(root / 'run_metadata.json')}"
-            if config_path and owner:
+            if config_path and owners:
                 diagnostic = (f"uv run customs-automation recover-run {workflow.value} "
                               f"--config {_quote(config_path)} --run-id {_quote(root.name)} --live-workbook")
             finding = {"run_id": root.name, "workflow_id": workflow.value, "path": str(root),
-                       "reason": reason, "outcome": "unknown_workbook", "blocks_write": bool(owner),
+                       "reason": reason, "outcome": "unknown_workbook", "blocks_write": bool(owners),
                        "diagnostic": diagnostic}
-            if owner:
+            if owners:
                 try:
                     result = assess_recovery(workflow_id=workflow, run_id=root.name, run_artifact_root=runs,
                                              backup_root=backups, current_workbook_path=workbook,
