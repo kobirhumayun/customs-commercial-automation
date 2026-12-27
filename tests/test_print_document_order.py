@@ -52,28 +52,32 @@ class PrintDocumentOrderTests(unittest.TestCase):
         self.assertEqual([item["saved_document_id"] for item in annotations], expected)
         self.assertEqual([item["document_path_hash"] for item in annotations], hashes)
         if report.workflow_id == WorkflowId.UD_IP_EXP:
-            self.assertEqual([item["saved_document_id"] for item in annotations if item["checklist_required"]],
-                             ["scan.pdf"])
+            self.assertEqual(
+                [item["saved_document_id"] for item in annotations if item["checklist_required"]],
+                [name for name, kind in sources if kind == "ud_document"],
+            )
 
-    def test_export_classification_and_unresolved_lc_sc_before_pi(self):
+    def test_print_filename_rules_are_independent_of_export_classification(self):
         combined = "export_lc_sc_document"
         self.assert_plan(_build_export_run_report(), [
             ("SC-8.pdf", "export_pi_document"),
             ("shipping.pdf", "non_print_supporting_pdf"),
             ("contract.pdf", combined),
             ("ref_sc_4.pdf", combined),
+            ("scABC-LC.pdf", combined),
             ("LC-SC.pdf", combined),
             ("LC22.pdf", combined),
             ("IP.pdf", None),
             ("exp-3.pdf", None),
             ("UD.pdf", None),
-        ], ["UD.pdf", "exp-3.pdf", "IP.pdf", "LC22.pdf", "ref_sc_4.pdf",
-            "contract.pdf", "LC-SC.pdf", "SC-8.pdf", "shipping.pdf"])
+        ], ["LC-SC.pdf", "LC22.pdf", "SC-8.pdf", "scABC-LC.pdf", "shipping.pdf",
+            "contract.pdf", "ref_sc_4.pdf", "IP.pdf", "exp-3.pdf", "UD.pdf"])
 
     def test_ud_supporting_files_and_stable_order_within_each_priority(self):
         self.assert_plan(_build_run_report(), [
             ("PI-9.pdf", "supporting_pdf"),
             ("dispatch.pdf", "supporting_pdf"),
+            ("ref-LC.pdf", "supporting_pdf"),
             ("SC.pdf", "supporting_pdf"),
             ("IP.pdf", "ip_document"),
             ("PI-1.pdf", "supporting_pdf"),
@@ -81,5 +85,20 @@ class PrintDocumentOrderTests(unittest.TestCase):
             ("LC-PI.pdf", "supporting_pdf"),
             ("scan.pdf", "ud_document"),
             ("export.pdf", "exp_document"),
-        ], ["scan.pdf", "export.pdf", "IP.pdf", "LC.pdf", "SC.pdf",
-            "PI-9.pdf", "PI-1.pdf", "dispatch.pdf", "LC-PI.pdf"])
+        ], ["LC.pdf", "LC-PI.pdf", "SC.pdf", "scan.pdf", "PI-9.pdf", "PI-1.pdf",
+            "dispatch.pdf", "ref-LC.pdf", "IP.pdf", "export.pdf"])
+
+    def test_same_filename_rules_in_both_workflows(self):
+        files = [
+            "ref-PI.pdf", "pdl-26-1234.pdf", "note-UD-1.pdf", "PI99.pdf",
+            "Schedule.pdf", "sc123.pdf", "LC-2.pdf", "ip-4.pdf", "123-eXp.PDF",
+            "uD-3.pdf", "UD-4-EXP.pdf", "IP-2-EXP.pdf", "EXP-123.pdf",
+        ]
+        expected = [
+            "uD-3.pdf", "UD-4-EXP.pdf", "123-eXp.PDF", "IP-2-EXP.pdf", "ip-4.pdf",
+            "LC-2.pdf", "Schedule.pdf", "sc123.pdf", "pdl-26-1234.pdf", "PI99.pdf",
+            "ref-PI.pdf", "note-UD-1.pdf", "EXP-123.pdf",
+        ]
+        for report in (_build_run_report(), _build_export_run_report()):
+            with self.subTest(workflow=report.workflow_id):
+                self.assert_plan(report, [(name, "supporting_pdf") for name in files], expected)

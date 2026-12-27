@@ -1138,7 +1138,7 @@ Rows where:
 - print groups are organized by originating mail from the active run snapshot
 - group order follows master-workbook row sequence across mail groups
 - For `export_lc_sc` and `ud_ip_exp`, sort eligible newly saved PDFs within each mail by UD, EXP, IP, LC, SC, PI, then other documents. Keep saved order within each priority.
-- Use the existing document class first. For the combined export LC/SC class, use an unambiguous LC or SC filename token to distinguish the two. Keep unresolved LC/SC documents together after SC and before PI. For supporting or unclassified files, use a single unambiguous document type token in the filename. Leave other files at the end. These rules affect only new print plans. Preserve eligibility, saved document records and previously persisted plans.
+- For new print plans, use the original attachment filename, falling back to the normalized filename and then the destination basename. Ignore case and the file extension. Apply the first matching rule in priority order: prefix `UD-`, suffix `-EXP`, prefix `IP-`, prefix `LC`, prefix `SC`, prefix `PI` or `PDL`, otherwise other. Prefixes are literal, so `SCAN.pdf` also matches `SC`. Do not use interior tokens or the business classification to rank files. Preserve classification, checklist eligibility, saved document records and previously persisted plans.
 - insert exactly one blank page between consecutive mail groups
 - persist final print group order in run JSON metadata
 - for UD/Amendment operator handling, emit a per-run print-annotation checklist ordered by the same final print sequence used for physical submission

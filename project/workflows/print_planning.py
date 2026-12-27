@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -32,32 +31,27 @@ class PrintPlanningResult:
     print_batches: list[PrintBatch]
 
 
-_PRINT_ORDER = ("UD", "EXP", "IP", "LC", "SC", "LC_SC", "PI", "OTHER")
-_PRINT_CLASSES = {
-    "ud_document": "UD",
-    "exp_document": "EXP",
-    "ip_document": "IP",
-    "export_pi_document": "PI",
-}
-_FILENAME_TYPE = re.compile(r"(?<![A-Z])(UD|EXP|IP|LC|SC|PI)(?![A-Z])")
-
-
 def _print_priority(document: dict[str, Any]) -> int:
-    document_type = document.get("document_type")
-    kind = _PRINT_CLASSES.get(document_type)
-    if kind is None:
-        filename = (
-            document.get("attachment_name")
-            or document.get("normalized_filename")
-            or document["destination_path"]
-        )
-        tokens = set(_FILENAME_TYPE.findall(PureWindowsPath(str(filename)).stem.upper()))
-        if document_type == "export_lc_sc_document":
-            tokens &= {"LC", "SC"}
-            kind = tokens.pop() if len(tokens) == 1 else "LC_SC"
-        else:
-            kind = tokens.pop() if len(tokens) == 1 else "OTHER"
-    return _PRINT_ORDER.index(kind)
+    """Rank the filename for printing independently of business classification."""
+    filename = (
+        document.get("attachment_name")
+        or document.get("normalized_filename")
+        or document["destination_path"]
+    )
+    stem = PureWindowsPath(str(filename)).stem.upper()
+    if stem.startswith("UD-"):
+        return 0
+    if stem.endswith("-EXP"):
+        return 1
+    if stem.startswith("IP-"):
+        return 2
+    if stem.startswith("LC"):
+        return 3
+    if stem.startswith("SC"):
+        return 4
+    if stem.startswith(("PI", "PDL")):
+        return 5
+    return 6
 
 
 def plan_print_batches(
