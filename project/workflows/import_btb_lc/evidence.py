@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 
 from project import __version__
 from project.exceptions import ArtifactError
+from project.models import WorkflowId
 from project.reporting import persistence
 from project.rules.workflows.import_btb_lc import RULE_PACK_ID, RULE_PACK_VERSION
 from project.storage.artifacts import (
@@ -18,7 +20,9 @@ from project.utils.hashing import canonical_json_hash, sha256_file
 from project.utils.ids import build_mail_id, build_mail_move_operation_id
 from project.utils.json import to_jsonable
 from project.utils.time import utc_timestamp
-from project.workflows.write_evidence import BINDING, LiveWriteEvidence, verify_binding
+from project.workflows.recovery_history import workbook_paths
+from project.workflows.run_index import unresolved_runs
+from project.workflows.write_evidence import BINDING, LiveWriteEvidence, same_workbook, verify_binding
 
 WORKFLOW = "import_btb_lc"
 SCHEMA = {"schema_version": "1.1.0", "report_schema_version": "1.1.0", "workflow_id": WORKFLOW}
@@ -316,6 +320,19 @@ class ImportEvidence:
         self.update(write_phase_status=write_phase, write_execution_status=status)
         if self.workbook:
             self.verify()
+
+    def check_duplicate_workbook_history(self, workbook: Path):
+        """A matching workbook row cannot confirm a previous interrupted save."""
+        for workflow in WorkflowId:
+            for prior, reason in unresolved_runs(self.root.parent.parent, workflow, self.root, writes_only=True):
+                owners = workbook_paths(prior)
+                if not owners:
+                    print(f"Warning: {prior}: {reason}, unknown_workbook", file=sys.stderr)
+                elif any(same_workbook(path, workbook) for path in owners):
+                    # No write or transport was attempted by this duplicate-only retry.
+                    self.update(write_phase_status="hard_blocked_no_write")
+                    raise ArtifactError(f"Unresolved workbook write at {prior}: {reason}. "
+                                        "Review recovery evidence before moving duplicate-only mail.")
 
     def check_prior_delivery(self, operations):
         """Move IDs include the run ID, so compare Outlook entries across Import runs."""

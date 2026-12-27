@@ -418,6 +418,7 @@ def run_import_btb_lc_current_full(
     try:
         mail_move = _execute_import_current_mail_moves(
             evidence=evidence,
+            workbook_path=workbook_path,
             run_id=run_id,
             mail_outcomes=mail_outcomes,
             source_folder_entry_id=source_folder_entry_id,
@@ -2419,6 +2420,7 @@ def _mail_discrepancy(
 def _execute_import_current_mail_moves(
     *,
     evidence: ImportEvidence,
+    workbook_path: Path | None,
     run_id: str,
     mail_outcomes: list[dict[str, object]],
     source_folder_entry_id: str | None,
@@ -2496,6 +2498,8 @@ def _execute_import_current_mail_moves(
     if planned and not staged_write_plan:
         # Duplicate-only runs skip the workbook write guard. Check the entire batch before transport.
         try:
+            if workbook_path is not None:
+                evidence.check_duplicate_workbook_history(workbook_path)
             evidence.check_prior_delivery(planned)
         except ArtifactError as exc:
             return {

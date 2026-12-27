@@ -137,8 +137,8 @@ def downstream_pending(root: Path, meta: dict) -> bool:
     return pending or moving in ("moving", "uncertain_incomplete", "hard_blocked")
 
 
-def recovery_reason(root: Path) -> str | None:
-    """Return a diagnostic only for unresolved work or contradictory evidence."""
+def recovery_reason(root: Path, *, writes_only: bool = False) -> str | None:
+    """Check write evidence independently when delivery is gated by Outlook entry."""
     try:
         meta = read(root / "run_metadata.json")
         write = meta.get("write_phase_status")
@@ -147,7 +147,8 @@ def recovery_reason(root: Path) -> str | None:
         owner = workbook_owner(root)
         if write in ("prevalidating_targets", "prevalidated", "applying", "uncertain_not_committed"):
             return write
-        if moving in ("moving", "uncertain_incomplete") or printing in ("printing", "uncertain_incomplete"):
+        if not writes_only and (moving in ("moving", "uncertain_incomplete")
+                                or printing in ("printing", "uncertain_incomplete")):
             return "interrupted downstream work"
         marker = root / "write_commit_marker.json"
         if write == "hard_blocked_no_write" and (not marker.exists() or not marker.stat().st_size):
@@ -157,6 +158,8 @@ def recovery_reason(root: Path) -> str | None:
                 return f"Missing binding at {root / BINDING}"
             if meta.get("launcher_path") and meta.get("run_start_backup_hash"):
                 return "missing Import binding"
+            if writes_only:
+                return None
             if printing == "planned" or (write == "committed" and root.parent.name not in (
                     WorkflowId.BB_DASHBOARD_VERIFICATION, WorkflowId.IMPORT_BTB_LC)
                     and (moving != "completed" or printing != "completed")):
@@ -172,7 +175,7 @@ def recovery_reason(root: Path) -> str | None:
             return "published plan without a confirmed write"
         if write not in ("committed", "not_started"):
             return f"unknown write state at {root}"
-        if downstream_pending(root, meta):
+        if not writes_only and downstream_pending(root, meta):
             return "unfinished downstream work"
     except EVIDENCE_ERRORS as exc:
         return f"Invalid recovery evidence at {root}: {exc}"

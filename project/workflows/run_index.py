@@ -45,13 +45,14 @@ def list_workflow_runs(
     }
 
 
-def unresolved_runs(run_artifact_root: Path, workflow_id: WorkflowId, exclude: Path | None = None):
+def unresolved_runs(run_artifact_root: Path, workflow_id: WorkflowId, exclude: Path | None = None,
+                    *, writes_only: bool = False):
     """Enumerate independently of report limits and run age."""
     folder = run_artifact_root / workflow_id.value
     if folder.exists():
         for run in sorted(folder.iterdir()):
             if run.is_dir() and (exclude is None or run.resolve() != exclude.resolve()):
-                reason = recovery_reason(run)
+                reason = recovery_reason(run, writes_only=writes_only)
                 if reason:
                     yield run, reason
 
