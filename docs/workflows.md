@@ -1137,7 +1137,8 @@ Rows where:
 - only newly saved PDFs are printed
 - print groups are organized by originating mail from the active run snapshot
 - group order follows master-workbook row sequence across mail groups
-- within each mail group, print every newly saved PDF exactly in saved/staged order, with no additional intra-group sorting
+- For `export_lc_sc` and `ud_ip_exp`, sort eligible newly saved PDFs within each mail by UD, EXP, IP, LC, SC, PI, then other documents. Keep saved order within each priority.
+- Use the existing document class first. For the combined export LC/SC class, use an unambiguous LC or SC filename token to distinguish the two. Keep unresolved LC/SC documents together after SC and before PI. For supporting or unclassified files, use a single unambiguous document type token in the filename. Leave other files at the end. These rules affect only new print plans. Preserve eligibility, saved document records and previously persisted plans.
 - insert exactly one blank page between consecutive mail groups
 - persist final print group order in run JSON metadata
 - for UD/Amendment operator handling, emit a per-run print-annotation checklist ordered by the same final print sequence used for physical submission

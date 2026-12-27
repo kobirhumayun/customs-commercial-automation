@@ -91,7 +91,7 @@ Each manually triggered CLI run should follow one explicit execution contract:
 2. **Deterministic mail ordering** â€” sort the snapshotted messages by `ReceivedTime` converted to the configured workflow state timezone (current deployment basis: Bangladesh Standard Time, UTC+06:00), then tie-break by ascending Outlook `EntryID`; persist this ordered list in run metadata before mail processing starts.
 3. **Mail-level validation** â€” iterate the ordered snapshot, save only new PDFs, extract entities, validate against ERP and workbook context, and build proposed write/print/move outcomes per mail.
 4. **Batch workbook write** â€” open the yearly master workbook in one controlled write session and apply only the approved write operations for mails that passed validation.
-5. **Batch print planning + print** â€” derive mail-group print order from master-workbook row sequence (group key = originating mail, group rank = earliest row sequence written for that mail), persist final print-group order in run metadata, then print only newly saved PDFs for each group without extra intra-group sorting and insert exactly one blank page between consecutive groups.
+5. **Batch print planning + print** — rank each mail group by its earliest written workbook row, persist the group order, submit eligible newly saved PDFs in the planned document order and insert exactly one blank page between consecutive groups.
 6. **Post-run mail moves** â€” move only successful mails to their destination Outlook folders after workbook writes and printing complete; blocked mails remain in `working`.
 7. **Rerun recovery gate** â€” if the prior run is marked uncertain/incomplete, perform recovery checks against the backup artifact and recorded staged write plan before any new write attempt is allowed, using the shared **Recovery Decision Matrix** contract defined in `docs/workflows.md` (required artifacts, exact outcomes, idempotency checks, and pseudocode flow).
 
@@ -318,7 +318,7 @@ Row-level or workbook-level checksum-only probes are insufficient for recovery s
 - Triggered automatically after the batch workbook-write phase succeeds for at least one mail in a write-capable workflow.
 - Prints all newly saved PDFs from successful mails in the active run snapshot.
 - Batches are grouped by originating mail and ordered by master-workbook row sequence captured from the staged write outcomes.
-- Within each mail group, all newly saved PDFs are printed in saved/staged order with no extra intra-group sorting.
+- Within each Export LC/SC and UD/IP/EXP mail group, order eligible PDFs by UD, EXP, IP, LC, SC, PI, then others. Preserve saved order within each priority. Derive hashes, annotation records and submission order from this single plan.
 - Inserts exactly one blank page between consecutive mail groups.
 - Persists both mail-iteration order and final print-group order in run JSON metadata for audit replay.
 - Records retries, failures, and operator review requirements in JSON reports.

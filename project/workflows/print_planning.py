@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from project.models import (
@@ -29,6 +30,34 @@ class PrintPlanningResult:
     run_report: RunReport
     mail_outcomes: list[MailOutcomeRecord]
     print_batches: list[PrintBatch]
+
+
+_PRINT_ORDER = ("UD", "EXP", "IP", "LC", "SC", "LC_SC", "PI", "OTHER")
+_PRINT_CLASSES = {
+    "ud_document": "UD",
+    "exp_document": "EXP",
+    "ip_document": "IP",
+    "export_pi_document": "PI",
+}
+_FILENAME_TYPE = re.compile(r"(?<![A-Z])(UD|EXP|IP|LC|SC|PI)(?![A-Z])")
+
+
+def _print_priority(document: dict[str, Any]) -> int:
+    document_type = document.get("document_type")
+    kind = _PRINT_CLASSES.get(document_type)
+    if kind is None:
+        filename = (
+            document.get("attachment_name")
+            or document.get("normalized_filename")
+            or document["destination_path"]
+        )
+        tokens = set(_FILENAME_TYPE.findall(PureWindowsPath(str(filename)).stem.upper()))
+        if document_type == "export_lc_sc_document":
+            tokens &= {"LC", "SC"}
+            kind = tokens.pop() if len(tokens) == 1 else "LC_SC"
+        else:
+            kind = tokens.pop() if len(tokens) == 1 else "OTHER"
+    return _PRINT_ORDER.index(kind)
 
 
 def plan_print_batches(
@@ -71,6 +100,9 @@ def plan_print_batches(
     verification_index = _build_manual_verification_index(manual_verification_bundle)
     for print_group_index, (_earliest_row, _mail_order, outcome) in enumerate(candidates):
         printable_documents = _newly_saved_documents(outcome)
+        if outcome.workflow_id in {WorkflowId.EXPORT_LC_SC, WorkflowId.UD_IP_EXP}:
+            # Sort the filtered copy only, before deriving hashes and checklist records.
+            printable_documents.sort(key=_print_priority)
         document_path_hashes = [
             sha256_hex_text(str(saved_document["destination_path"]))
             for saved_document in printable_documents
