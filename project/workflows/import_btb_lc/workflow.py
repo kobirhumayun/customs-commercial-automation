@@ -170,7 +170,7 @@ def run_import_btb_lc_file_picker(
     for index, source in enumerate(resolved_inputs):
         directory = evidence.root / "extraction" / f"{index:04d}"
         directory.mkdir()
-        artifact = _load_or_extract_artifact(source, extraction_directory=directory)
+        artifact = _load_or_extract_artifact(source, extraction_directory=directory, evidence=evidence, index=index)
         extracted = directory / f"{source.name}.import-btb-lc.json"
         if source.suffix.casefold() == ".json":
             write_json(extracted, artifact)
@@ -1749,14 +1749,23 @@ def _document_from_artifact(
     )
 
 
-def _load_or_extract_artifact(source: Path, *, extraction_directory: Path) -> dict[str, object]:
+def _load_or_extract_artifact(
+    source: Path, *, extraction_directory: Path, evidence: ImportEvidence, index: int,
+) -> dict[str, object]:
     if source.suffix.casefold() == ".json":
         with source.open("r", encoding="utf-8") as handle:
             payload = json.load(handle)
         if not isinstance(payload, dict):
             raise ValueError(f"Import extraction artifact must be a JSON object: {source}")
         return payload
-    artifact = extract_import_btb_lc_pdf(pdf_path=source)
+    from pymupdf import FileDataError
+
+    try:
+        artifact = extract_import_btb_lc_pdf(pdf_path=source)
+    except (FileDataError, ValueError) as exc:
+        evidence.stop_picker_pdf_error(index, exc)
+        publish_execution(evidence.paths, report={"acquisition_discrepancies": evidence.issues})
+        raise ArtifactError(f"File Picker PDF extraction failed for {source}: {exc}") from exc
     output_path = extraction_directory / f"{source.name}.import-btb-lc.json"
     atomic_write_text(output_path, pretty_json_dumps(artifact))
     return artifact

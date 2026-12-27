@@ -896,6 +896,7 @@ Record validation evidence, probes and the confirmed write marker before permitt
 - `Current Full Path`: PDFs that cannot be classified/extracted deterministically remain in source-evidence storage and are not promoted to the canonical import document hierarchy
 - `File Picker Path`: operator-selected previously stored PDF files; no Outlook folder access, message snapshot, or subject-keyword relevance filter applies
 - `File Picker Path`: each selected file is represented as one synthetic mail-level unit in run artifacts and mail-level reports
+- If PDF extraction rejects a selected file before allocation, stop the entire selection and record the failed source and error. Only close the current reservation as `hard_blocked_no_write` after confirming intact input evidence, an unchanged live backup and workbook where applicable, and no staged writes, probes or commit. A later valid selection may start a new run. Never clear an interrupted or inconsistent reservation automatically.
 - phase-1 `import_btb_lc` candidate selection is driven by extracted BTB LC data, the ERP import PI register, and workbook state. The ERP import PI register supplies seller-PI value/quantity evidence because scanned PI pages are not deterministic extraction sources.
 - ERP import PI register source:
   - ERP home page/base URL: `https://btlerp.badshatex.com`

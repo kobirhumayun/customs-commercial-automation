@@ -22,7 +22,7 @@ from project.utils.json import to_jsonable
 from project.utils.time import utc_timestamp
 from project.workflows.recovery_history import workbook_paths
 from project.workflows.run_index import unresolved_runs
-from project.workflows.write_evidence import BINDING, LiveWriteEvidence, same_workbook, verify_binding
+from project.workflows.write_evidence import BINDING, IDENTITY, LiveWriteEvidence, same_workbook, verify_binding
 
 WORKFLOW = "import_btb_lc"
 SCHEMA = {"schema_version": "1.1.0", "report_schema_version": "1.1.0", "workflow_id": WORKFLOW}
@@ -218,6 +218,31 @@ class ImportEvidence:
             **SCHEMA, "schema_id": "discrepancy_report", "run_id": self.meta["run_id"],
             "mail_id": mail_id, "created_at_utc": utc_timestamp(), **problem,
         })
+
+    def stop_picker_pdf_error(self, index: int, error: Exception) -> None:
+        """Close only this process's verified pre-planning File Picker reservation."""
+        if (not self.picker or self.meta["write_phase_status"] != "not_started"
+                or read_json(self.paths.run_metadata_path) != self.meta
+                or read_json(self.paths.staged_write_plan_path) != []
+                or self.paths.target_probes_path.read_bytes() or self.paths.commit_marker_path.read_bytes()):
+            raise ArtifactError(f"Cannot confirm an unwritten File Picker run: {self.root}")
+        if self.workbook:
+            identity = {"workbook_path": str(self.workbook)}
+            if (read_json(self.root / IDENTITY) != identity
+                    or read_json(self.root / BINDING) != {"status": "preparing", **identity}):
+                raise ArtifactError(f"Inconsistent File Picker reservation: {self.root}")
+            self.verify_backup()
+        self.verify_sources()
+        source = self.inputs[index]
+        self.issue({
+            "code": "import_required_document_missing", "severity": "hard_block",
+            "message": "File Picker PDF extraction failed before workbook planning.",
+            "details": {"source_path": source["source_path"], "snapshot_index": index,
+                        "error_type": type(error).__name__, "error": str(error)},
+        }, source["mail_id"])
+        persistence.write_discrepancies(self.paths, self.issues)
+        self.snapshot()
+        self.update(write_phase_status="hard_blocked_no_write", summary={**self.meta["summary"], "hard_block": 1})
 
     def fail(self, exc):
         status = self.meta["write_phase_status"]
