@@ -231,6 +231,8 @@ All write-capable workflows must execute this protocol exactly:
 
 #### Commit marker creation point and required metadata
 Create the commit marker **only after** all staged writes are applied, post-write probes confirm expected values for all targets, and workbook save succeeds.
+
+Before print planning, print submission and mail movement, Export LC/SC and UD/IP/EXP verify each persisted committed run against its staged plan, commit marker and applicable workbook binding. Missing or inconsistent evidence stops the command before side effects. Preserve the evidence for recovery. Use the recorded run hashes without comparing current workbook contents. Duplicate-only runs without writes require no commit marker.
 Commit marker payload must include at least:
 - `run_id`, `workflow_id`, `tool_version`, `rule_pack_version`
 - `committed_at_utc` (ISO-8601 UTC timestamp)

@@ -23,7 +23,7 @@ from project.storage.artifacts import write_json
 from project.utils.ids import build_mail_move_operation_id
 from project.utils.json import to_jsonable
 from project.utils.time import utc_timestamp
-from project.workflows.recovery_history import EVIDENCE_ERRORS, check_print_groups
+from project.workflows.recovery_history import EVIDENCE_ERRORS, check_print_groups, require_downstream_commit
 
 
 def build_mail_move_operations(
@@ -147,6 +147,7 @@ def execute_mail_moves(
             [gate_discrepancy],
         )
 
+    require_downstream_commit(artifact_paths.run_root, run_report)
     if (effective_require_print_completed
             and run_report.workflow_id in {WorkflowId.EXPORT_LC_SC, WorkflowId.UD_IP_EXP}
             and (run_report.print_group_order or artifact_paths.print_plan_path.exists()

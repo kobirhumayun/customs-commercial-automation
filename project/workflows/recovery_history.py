@@ -6,10 +6,10 @@ import json
 from pathlib import Path
 
 from project.exceptions import ArtifactError
-from project.models import MailMovePhaseStatus, PrintPhaseStatus, WorkflowId
+from project.models import MailMovePhaseStatus, PrintPhaseStatus, RunReport, WorkflowId, WritePhaseStatus
 from project.utils.hashing import canonical_json_hash, sha256_hex_text
 from project.utils.ids import build_mail_move_operation_id, build_print_completion_marker_id, build_print_group_id
-from project.workflows.write_evidence import BINDING, IDENTITY, same_workbook, verify_binding
+from project.workflows.write_evidence import BINDING, IDENTITY, same_workbook, verify_binding, verify_commit_marker
 
 EVIDENCE_ERRORS = (ArtifactError, OSError, ValueError, TypeError, KeyError, AttributeError)
 
@@ -44,6 +44,34 @@ def workbook_owner(root: Path) -> Path | None:
     if any(not same_workbook(paths[0], path) for path in paths[1:]):
         raise ArtifactError(f"Conflicting workbook identities at {root}: {', '.join(map(str, paths))}")
     return paths[0]
+
+
+def require_downstream_commit(root: Path, report: RunReport) -> None:
+    """Verify the saved batch independently of later manual workbook edits."""
+    if report.workflow_id not in (WorkflowId.EXPORT_LC_SC, WorkflowId.UD_IP_EXP):
+        return
+    if report.write_phase_status != WritePhaseStatus.COMMITTED:
+        return
+    if not any((root / name).exists() for name in ("run_metadata.json", "staged_write_plan.json", BINDING, IDENTITY)):
+        # In-memory providers can operate without a persisted workbook batch.
+        return
+    try:
+        meta = read(root / "run_metadata.json")
+        plan = read(root / "staged_write_plan.json")
+        if (meta.get("write_phase_status") != "committed" or report.run_id != root.name
+                or report.workflow_id.value != root.parent.name or not isinstance(plan, list)
+                or canonical_json_hash(plan) != meta.get("staged_write_plan_hash")
+                or report.staged_write_plan_hash != meta.get("staged_write_plan_hash")):
+            raise ArtifactError(f"Inconsistent committed write plan at {root}")
+        if (root / BINDING).exists() or (root / IDENTITY).exists():
+            owner = workbook_owner(root)
+            if not owner:
+                raise ArtifactError(f"Missing workbook identity at {root}")
+            verify_binding(root, owner, meta, plan)
+        else:
+            verify_commit_marker(root, meta, plan)
+    except EVIDENCE_ERRORS as exc:
+        raise ArtifactError(f"Cannot verify workbook commit for {root}. Review recovery evidence. {exc}") from exc
 
 
 def has_print_receipt(receipt: object) -> bool:

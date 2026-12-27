@@ -154,6 +154,7 @@ from project.workflows.summary_catalog import build_summary_catalog
 from project.workflows.workbook_readiness import summarize_workbook_readiness
 from project.workflows.workflow_summary import build_workflow_summary
 from project.workflows.workflow_handoff_export import build_workflow_handoff_export
+from project.workflows.recovery_history import require_downstream_commit
 from project.workflows.write_evidence import LiveWriteEvidence
 from project.workflows.write_guard import assess_history, check_before_write, workbook_lock
 from project.workflows.write_execution import execute_live_write_batch
@@ -2306,6 +2307,7 @@ def _handle_plan_print(args: argparse.Namespace) -> int:
                 raise ValueError(
                     f"Recovery gate for {args.run_id} returned {recovery_outcome}; print planning is blocked."
                 )
+        require_downstream_commit(artifact_paths.run_root, run_report)
         planning_result = plan_print_batches(
             run_report=run_report,
             mail_outcomes=mail_outcomes,

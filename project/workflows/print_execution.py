@@ -21,6 +21,7 @@ from project.storage.artifacts import write_json
 from project.utils.json import to_jsonable
 from project.utils.time import utc_timestamp
 from project.workflows.print_annotation import PrintAnnotationChecklistError, validate_print_annotation_checklist
+from project.workflows.recovery_history import require_downstream_commit
 
 
 def execute_print_batches(
@@ -39,6 +40,7 @@ def execute_print_batches(
     }:
         raise ValueError("Print execution requires print_phase_status=planned, printing, or uncertain_incomplete.")
 
+    require_downstream_commit(artifact_paths.run_root, run_report)
     discrepancies: list[DiscrepancyReport] = []
     if run_report.workflow_id in {WorkflowId.UD_IP_EXP, WorkflowId.EXPORT_LC_SC}:
         try:

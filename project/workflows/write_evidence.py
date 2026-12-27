@@ -68,17 +68,25 @@ def verify_binding(run: Path, workbook: Path, metadata: dict, plan: list) -> Non
         _require(key in binding and binding[key] == metadata.get(key), path)
     marker_path = run / "write_commit_marker.json"
     if metadata.get("write_phase_status") == WritePhaseStatus.COMMITTED:
-        marker = _json(marker_path)
-        _require(isinstance(marker, dict) and bool(plan), marker_path)
-        for key in ("run_id", "workflow_id", "operation_count", "run_start_backup_hash", "staged_write_plan_hash"):
-            _require(marker.get(key) == binding[key], marker_path)
-        _require(marker.get("mail_iteration_order_hash") == canonical_json_hash(metadata.get("mail_iteration_order")),
-                 marker_path)
-        _require(marker.get("post_write_probe_summary") == {
-            "matches_post_write": len(plan), "matches_pre_write": 0, "mismatch_unknown": 0,
-        }, marker_path)
+        verify_commit_marker(run, metadata, plan)
     else:
         _require(_read(marker_path) == "", marker_path)
+
+
+def verify_commit_marker(run: Path, metadata: dict, plan: list) -> None:
+    """Verify fields common to bound and legacy workbook commits."""
+    path = run / "write_commit_marker.json"
+    marker = _json(path)
+    _require(isinstance(marker, dict) and bool(plan), path)
+    _require(marker.get("run_id") == metadata.get("run_id") == run.name, path)
+    _require(marker.get("workflow_id") == metadata.get("workflow_id") == run.parent.name, path)
+    _require(marker.get("operation_count") == len(plan), path)
+    for key in ("run_start_backup_hash", "staged_write_plan_hash"):
+        _require(key in metadata and marker.get(key) == metadata[key], path)
+    _require(marker.get("mail_iteration_order_hash") == canonical_json_hash(metadata.get("mail_iteration_order")), path)
+    _require(marker.get("post_write_probe_summary") == {
+        "matches_post_write": len(plan), "matches_pre_write": 0, "mismatch_unknown": 0,
+    }, path)
 
 
 class LiveWriteEvidence:
