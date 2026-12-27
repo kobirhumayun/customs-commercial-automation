@@ -1180,6 +1180,7 @@ uv run python -m project acknowledge-partial-print <workflow_id> --config "<conf
 - After acknowledgment, rerun `execute-print`; the workflow must resume only from the remaining suffix of the planned print group.
 - If all planned PDFs physically printed across one or more timed-out attempts, operators may acknowledge the full planned count. The marker becomes `completed`, and one final `execute-print` invocation closes the print phase without sending additional Acrobat submission commands.
 - Post-run email moves remain blocked until print phase reaches terminal `completed`.
+- For Export LC/SC and UD/IP/EXP, verify the persisted print plan, matching completion markers and submission receipts for all planned groups before the first mail move. Missing or invalid evidence hard-blocks the batch without reprinting or changing print evidence. Preserve duplicate-only exemptions and require no receipt for an empty print plan. Physical printer completion remains outside this gate.
 
 ### Release readiness checklist
 - `report-live-readiness` must return `overall_status = "ready"` before first live use on a workstation/profile

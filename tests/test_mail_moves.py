@@ -17,6 +17,7 @@ from project.models import (
 )
 from project.outlook import SimulatedMailMoveProvider
 from project.storage import create_run_artifact_layout
+from tests.print_evidence import with_submissions
 from project.workflows.mail_moves import (
     build_mail_move_operations,
     execute_mail_moves,
@@ -149,7 +150,7 @@ class MailMoveExecutionTests(unittest.TestCase):
             )
 
             executed_report, executed_outcomes, _move_operations, discrepancies = execute_mail_moves(
-                run_report=run_report,
+                run_report=with_submissions(artifact_paths.run_root, run_report),
                 mail_outcomes=[_build_mail_outcome()],
                 artifact_paths=artifact_paths,
                 provider=SimulatedMailMoveProvider(current_folder_by_entry_id={"entry-1": "other-folder"}),
@@ -172,6 +173,7 @@ class MailMoveExecutionTests(unittest.TestCase):
                 print_phase_status=PrintPhaseStatus.COMPLETED,
                 mail_move_phase_status=MailMovePhaseStatus.HARD_BLOCKED,
             )
+            run_report = with_submissions(artifact_paths.run_root, run_report)
 
             executed_report, executed_outcomes, move_operations, discrepancies = execute_mail_moves(
                 run_report=run_report,

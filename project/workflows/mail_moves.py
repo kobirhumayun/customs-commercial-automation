@@ -14,6 +14,7 @@ from project.models import (
     MailProcessingStatus,
     PrintPhaseStatus,
     RunReport,
+    WorkflowId,
     WritePhaseStatus,
 )
 from project.outlook import MailMoveProvider, MailMoveSourceLocationError
@@ -22,6 +23,7 @@ from project.storage.artifacts import write_json
 from project.utils.ids import build_mail_move_operation_id
 from project.utils.json import to_jsonable
 from project.utils.time import utc_timestamp
+from project.workflows.recovery_history import EVIDENCE_ERRORS, check_print_groups
 
 
 def build_mail_move_operations(
@@ -144,6 +146,25 @@ def execute_mail_moves(
             move_operations,
             [gate_discrepancy],
         )
+
+    if (effective_require_print_completed
+            and run_report.workflow_id in {WorkflowId.EXPORT_LC_SC, WorkflowId.UD_IP_EXP}
+            and (run_report.print_group_order or artifact_paths.print_plan_path.exists()
+                 or any(artifact_paths.print_markers_dir.glob("*.json")))):
+        try:
+            check_print_groups(artifact_paths.run_root, run_report.print_group_order, "completed")
+        except EVIDENCE_ERRORS as exc:
+            blocked = replace(run_report, mail_move_phase_status=MailMovePhaseStatus.HARD_BLOCKED)
+            _persist_run_report(run_report_persistor, blocked)
+            issue = _build_discrepancy(
+                run_report=run_report,
+                code="mail_move_gate_unsatisfied",
+                message="Mail moves require verified print submission receipts for every planned group.",
+                details={"error": str(exc), "print_phase_status": run_report.print_phase_status.value},
+                mail_id=None,
+            )
+            # Preserve eligibility for an explicit retry after evidence review.
+            return blocked, mail_outcomes, [], [issue]
 
     discrepancies: list[DiscrepancyReport] = []
     moving_report = replace(run_report, mail_move_phase_status=MailMovePhaseStatus.MOVING)

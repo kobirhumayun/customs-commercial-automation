@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from project.cli import _load_erp_provider, main
+from tests.print_evidence import record_submissions
 from project.config import load_workflow_config
 from project.models import (
     EmailAttachment,
@@ -6190,6 +6191,7 @@ class CLITests(unittest.TestCase):
                 print_phase_status="completed",
                 mail_move_phase_status="not_started",
             )
+            record_submissions(artifact_root, print_plan)
             completed_move_buffer = io.StringIO()
             with redirect_stdout(completed_move_buffer):
                 completed_move_exit_code = main(

@@ -54,6 +54,39 @@ def has_print_receipt(receipt: object) -> bool:
     )
 
 
+def check_print_groups(root: Path, order: list[str], printing: str) -> bool:
+    """Validate print evidence and return whether any planned submission is still pending."""
+    from project.workflows.print_execution import _check_existing_marker
+    from project.workflows.print_planning import load_print_batches
+
+    workflow = WorkflowId(root.parent.name)
+    print_dir = root / "print_markers"
+    pending = False
+    batches = load_print_batches(run_artifact_root=root.parent.parent, workflow_id=workflow, run_id=root.name)
+    if (order != [b.print_group_id for b in batches]
+            or any(path.stem not in order for path in print_dir.glob("*.json"))):
+        raise ArtifactError(f"Conflicting print groups at {root}")
+    for i, batch in enumerate(batches):
+        path = print_dir / f"{batch.print_group_id}.json"
+        if (batch.run_id != root.name or batch.print_group_index != i
+                or batch.document_path_hashes != [sha256_hex_text(name) for name in batch.document_paths]
+                or batch.print_group_id != build_print_group_id(root.name, batch.mail_id, i)
+                or batch.completion_marker_id != build_print_completion_marker_id(
+                    root.name, batch.mail_id, i, batch.document_path_hashes)):
+            raise ArtifactError(f"Invalid print plan identity at {root}")
+        status, marker = _check_existing_marker(path, batch)
+        if status == "matched" and not has_print_receipt(marker.get("print_execution_receipt")):
+            raise ArtifactError(f"Missing or invalid print execution receipt at {path}")
+        if (status == "mismatch" or printing == "completed" and status != "matched"
+                or status == "matched" and marker.get("printed_document_path_hashes") != batch.document_path_hashes
+                or marker and (marker.get("document_path_hashes") != batch.document_path_hashes
+                               or marker.get("print_group_id") != batch.print_group_id
+                               or marker.get("run_id") != root.name or marker.get("mail_id") != batch.mail_id)):
+            raise ArtifactError(f"Conflicting print evidence at {path}")
+        pending |= status != "matched"
+    return pending
+
+
 def downstream_pending(root: Path, meta: dict) -> bool:
     """Check the existing plans and markers without acknowledging or executing anything."""
     workflow = WorkflowId(root.parent.name)
@@ -81,31 +114,7 @@ def downstream_pending(root: Path, meta: dict) -> bool:
     move_dir = root / "mail_move_markers"
     pending = printing in ("printing", "uncertain_incomplete", "hard_blocked") or bool(order and printing == "planned")
     if order or any(print_dir.glob("*.json")):
-        from project.workflows.print_execution import _check_existing_marker
-        from project.workflows.print_planning import load_print_batches
-
-        batches = load_print_batches(run_artifact_root=root.parent.parent, workflow_id=workflow, run_id=root.name)
-        if (order != [b.print_group_id for b in batches]
-                or any(path.stem not in order for path in print_dir.glob("*.json"))):
-            raise ArtifactError(f"Conflicting print groups at {root}")
-        for i, batch in enumerate(batches):
-            path = print_dir / f"{batch.print_group_id}.json"
-            if (batch.run_id != root.name or batch.print_group_index != i
-                    or batch.document_path_hashes != [sha256_hex_text(name) for name in batch.document_paths]
-                    or batch.print_group_id != build_print_group_id(root.name, batch.mail_id, i)
-                    or batch.completion_marker_id != build_print_completion_marker_id(
-                        root.name, batch.mail_id, i, batch.document_path_hashes)):
-                raise ArtifactError(f"Invalid print plan identity at {root}")
-            status, marker = _check_existing_marker(path, batch)
-            if status == "matched" and not has_print_receipt(marker.get("print_execution_receipt")):
-                raise ArtifactError(f"Missing or invalid print execution receipt at {path}")
-            if (status == "mismatch" or printing == "completed" and status != "matched"
-                    or status == "matched" and marker.get("printed_document_path_hashes") != batch.document_path_hashes
-                    or marker and (marker.get("document_path_hashes") != batch.document_path_hashes
-                                   or marker.get("print_group_id") != batch.print_group_id
-                                   or marker.get("run_id") != root.name or marker.get("mail_id") != batch.mail_id)):
-                raise ArtifactError(f"Conflicting print evidence at {path}")
-            pending |= status != "matched"
+        pending |= check_print_groups(root, order, printing)
     elif printing in ("not_started", "planned"):
         pending |= any(u.get("eligible_for_print") for u in units)
 
