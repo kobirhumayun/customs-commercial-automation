@@ -2141,6 +2141,7 @@ def _build_export_print_annotation_html(payload: dict[str, Any]) -> str:
         '<html lang="en">\n'
         "<head>\n"
         '  <meta charset="utf-8">\n'
+        '  <meta name="viewport" content="width=device-width, initial-scale=1">\n'
         "  <title>Print Annotation Checklist</title>\n"
         "  <style>\n"
         "    body { font-family: 'Segoe UI', Tahoma, sans-serif; margin: 24px; color: #1f2933; }\n"
@@ -2150,6 +2151,32 @@ def _build_export_print_annotation_html(payload: dict[str, Any]) -> str:
         "    th, td { border: 1px solid #d9e2ec; padding: 10px 12px; text-align: left; vertical-align: top; }\n"
         "    th { background: #f0f4f8; }\n"
         "    .empty { color: #7b8794; font-style: italic; }\n"
+        """    @media screen {
+      .meta { overflow-wrap: anywhere; }
+      .export-checklist { overflow: auto; max-height: 72vh; }
+      .export-checklist table { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; }
+      .export-checklist th, .export-checklist td {
+        box-sizing: border-box; max-width: 22rem; overflow-wrap: anywhere;
+        border-width: 0 1px 1px 0; line-height: 1.4;
+      }
+      .export-checklist th { position: sticky; top: 0; z-index: 2; white-space: nowrap; }
+      .export-checklist td { background: white; }
+      .export-checklist tr:nth-child(even) td { background: #f6f9fc; }
+      .export-checklist tr:hover td { background: #e8f4ff; }
+      .export-checklist tr > :first-child:not(.empty) {
+        position: sticky; left: 0; width: 7rem; min-width: 7rem; white-space: normal;
+      }
+      .export-checklist tr > :nth-child(2) {
+        position: sticky; left: 7rem; box-shadow: 2px 0 3px #102a431a;
+      }
+      .export-checklist th:nth-child(-n+2) { z-index: 3; }
+    }
+    @media screen and (max-width: 600px) {
+      body { margin: 10px; }
+      .export-checklist tr > :first-child:not(.empty), .export-checklist tr > :nth-child(2) { left: auto; }
+    }
+    @media print { .export-checklist table { overflow-wrap: anywhere; } }
+"""
         "  </style>\n"
         "</head>\n"
         "<body>\n"
@@ -2157,6 +2184,7 @@ def _build_export_print_annotation_html(payload: dict[str, Any]) -> str:
         "    <h1>Print Annotation Checklist</h1>\n"
         f"{_EXECUTION_LINK}"
         f'    <p class="meta">Run: {escape(str(payload.get("run_id", "")))} | Workflow: {escape(str(payload.get("workflow_id", "")))} | Generated: {escape(generated_label)}</p>\n'
+        '    <div class="export-checklist" role="region" aria-label="Print annotation checklist" tabindex="0">\n'
         "    <table>\n"
         "      <thead>\n"
         "        <tr>\n"
@@ -2167,6 +2195,7 @@ def _build_export_print_annotation_html(payload: dict[str, Any]) -> str:
         f"{chr(10).join(table_rows)}\n"
         "      </tbody>\n"
         "    </table>\n"
+        "    </div>\n"
         "  </main>\n"
         "</body>\n"
         "</html>\n"
