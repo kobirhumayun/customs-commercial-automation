@@ -7,194 +7,127 @@ from typing import Any
 
 from project.models import WorkflowId
 from project.utils.time import utc_now, utc_timestamp
+from project.workflows.import_history import historical_imports, import_reports
+from project.workflows.run_completion import completion_view
+
+MINIMUM_PRESERVATION_DAYS = 90
+
+
+def _age_info(timestamp: datetime | None, now: datetime) -> dict:
+    days = _age_days(timestamp, now) if timestamp else None
+    return {"age_days": days, "minimum_age_reached": days is not None and days >= MINIMUM_PRESERVATION_DAYS}
 
 
 def build_retention_report(
-    *,
-    run_artifact_root: Path,
-    backup_root: Path,
-    report_root: Path,
-    workflow_id: WorkflowId,
-    older_than_days: int = 30,
-    now_utc: datetime | None = None,
+    *, run_artifact_root: Path, backup_root: Path, report_root: Path, workflow_id: WorkflowId,
+    older_than_days: int = 30, now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     if older_than_days <= 0:
         raise ValueError("Retention report threshold must be greater than zero days.")
+    now = now_utc or utc_now()
+    now = now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
+    cutoff = now - timedelta(days=older_than_days)
+    runs = run_artifact_root / workflow_id.value
+    backups = backup_root / workflow_id.value
+    owners = {}
+    stale_runs, protected_runs = [], []
+    stale_backups, protected_backups = [], []
+    if workflow_id == WorkflowId.IMPORT_BTB_LC:
+        owners.update(historical_imports(report_root, run_artifact_root))
+        for entry in owners.values():
+            entry.update(reason="historical_import_unknown_readiness",
+                         **_age_info(_parse_timestamp(entry["started_at_utc"]), now))
+            protected_runs.append(entry)
+    for root in sorted(runs.iterdir()) if runs.is_dir() else ():
+        if not root.is_dir():
+            continue
+        path = root / "run_metadata.json"
+        try:
+            meta = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(meta, dict):
+                raise ValueError("Invalid run metadata")
+        except (OSError, ValueError):
+            meta = {}
+        completion = completion_view(root, meta)
+        start = _parse_timestamp(meta.get("started_at_utc"))
+        finish = _parse_timestamp(meta.get("completed_at_utc"))
+        timestamp = finish or start
+        entry = {"run_id": root.name, "run_root": str(root), "completion": completion,
+                 **_age_info(timestamp, now), **{k: meta.get(k) for k in (
+                     "started_at_utc", "completed_at_utc", "write_phase_status", "print_phase_status",
+                     "mail_move_phase_status")}}
+        owners[root.name] = entry
+        if not meta or not start or (meta.get("completed_at_utc") and (not finish or finish < start)):
+            entry["reason"] = "missing_metadata" if not path.exists() else "invalid_metadata"
+            protected_runs.append(entry)
+        elif not completion["is_terminal"]:
+            entry["reason"] = completion["status"]
+            protected_runs.append(entry)
+        elif timestamp <= cutoff:
+            entry["reason"] = "old_terminal_run_artifact"
+            stale_runs.append(entry)
 
-    reference_time = now_utc or utc_now()
-    if reference_time.tzinfo is None:
-        reference_time = reference_time.replace(tzinfo=UTC)
-    cutoff = reference_time - timedelta(days=older_than_days)
-
-    stale_runs, stale_run_ids = _collect_stale_runs(
-        run_artifact_root=run_artifact_root,
-        workflow_id=workflow_id,
-        cutoff=cutoff,
-        reference_time=reference_time,
-    )
-    stale_backups = _collect_stale_backups(
-        backup_root=backup_root,
-        workflow_id=workflow_id,
-        cutoff=cutoff,
-        reference_time=reference_time,
-        stale_run_ids=stale_run_ids,
-    )
-    stale_reports = _collect_stale_reports(
-        report_root=report_root,
-        workflow_id=workflow_id,
-        cutoff=cutoff,
-        reference_time=reference_time,
-    )
-
+    protected_ids = {entry["run_id"] for entry in protected_runs}
+    for folder in sorted(backups.iterdir()) if backups.is_dir() else ():
+        if not folder.is_dir():
+            continue
+        run_id = folder.name
+        owner = owners.get(run_id)
+        modified = _last_modified_utc(folder)
+        item = {"run_id": run_id, "backup_root": str(folder), **_age_info(modified, now)}
+        if owner and (run_id in protected_ids or owner.get("reason") != "old_terminal_run_artifact"):
+            item["reason"] = "backup_for_protected_run" if run_id in protected_ids else "backup_for_recent_run"
+            protected_backups.append(item)
+        elif modified <= cutoff:
+            item["reason"] = "backup_for_stale_run" if owner else "orphan_or_untracked_old_backup"
+            if owner:
+                item["minimum_age_reached"] &= owner["minimum_age_reached"]
+            stale_backups.append(item)
+    for items in (stale_runs, stale_backups):
+        items.sort(key=lambda item: (item["age_days"], item["run_id"]), reverse=True)
+    reports, protected_reports = [], []
+    for report in _collect_stale_reports(report_root=report_root, workflow_id=workflow_id, cutoff=cutoff,
+                                         reference_time=now):
+        if report["artifact_type"] in ("run_summary", "run_handoff"):
+            run_id = Path(report["path"]).name.removeprefix(workflow_id.value + ".").rsplit(".", 2)[0]
+            report["run_id"] = run_id
+            if run_id in protected_ids:
+                protected_reports.append({**report, "reason": "protected_run_report"})
+                continue
+        reports.append(report)
+    for name in ("bb_dashboard_verification_report", "import_btb_lc_report", "print_annotation_checklist"):
+        for path in sorted(runs.glob(f"*/{name}.*")):
+            if not path.is_file() or path.suffix not in (".json", ".html"):
+                continue
+            run_id = path.parent.name
+            modified = _last_modified_utc(path)
+            item = {"run_id": run_id, "artifact_type": name, "path": str(path), **_age_info(modified, now)}
+            if run_id in protected_ids:
+                protected_reports.append({**item, "reason": "protected_run_report"})
+            elif modified <= cutoff:
+                reports.append({**item, "reason": f"old_{name}"})
+    if workflow_id == WorkflowId.IMPORT_BTB_LC:
+        for run_id, path, launcher in import_reports(report_root):
+            modified = _last_modified_utc(path)
+            item = {"run_id": run_id, "artifact_type": "import_" + launcher, "path": str(path),
+                    **_age_info(modified, now)}
+            if run_id in protected_ids:
+                protected_reports.append({**item, "reason": "protected_import_evidence"})
+            elif modified <= cutoff:
+                reports.append({**item, "reason": "old_import_report"})
     return {
-        "generated_at_utc": utc_timestamp(reference_time),
-        "workflow_id": workflow_id.value,
-        "older_than_days": older_than_days,
-        "cutoff_utc": utc_timestamp(cutoff),
+        "generated_at_utc": utc_timestamp(now), "workflow_id": workflow_id.value,
+        "older_than_days": older_than_days, "cutoff_utc": utc_timestamp(cutoff),
+        "minimum_preservation_days": MINIMUM_PRESERVATION_DAYS, "informational_only": True,
         "summary_counts": {
-            "stale_run_count": len(stale_runs),
-            "stale_backup_count": len(stale_backups),
-            "stale_report_count": len(stale_reports),
+            "stale_run_count": len(stale_runs), "stale_backup_count": len(stale_backups),
+            "stale_report_count": len(reports), "protected_run_count": len(protected_runs),
+            "protected_backup_count": len(protected_backups), "protected_report_count": len(protected_reports),
+            "unmatched_backup_count": sum(b["run_id"] not in owners for b in stale_backups),
         },
-        "stale_runs": stale_runs,
-        "stale_backups": stale_backups,
-        "stale_reports": stale_reports,
+        "stale_runs": stale_runs, "stale_backups": stale_backups, "stale_reports": reports,
+        "protected_runs": protected_runs, "protected_backups": protected_backups, "protected_reports": protected_reports,
     }
-
-
-def _collect_stale_runs(
-    *,
-    run_artifact_root: Path,
-    workflow_id: WorkflowId,
-    cutoff: datetime,
-    reference_time: datetime,
-) -> tuple[list[dict[str, Any]], set[str]]:
-    workflow_root = run_artifact_root / workflow_id.value
-    if not workflow_root.exists():
-        return [], set()
-
-    candidates: list[dict[str, Any]] = []
-    stale_run_ids: set[str] = set()
-    for run_dir in workflow_root.iterdir():
-        if not run_dir.is_dir():
-            continue
-        entry = _build_run_entry(run_dir=run_dir, cutoff=cutoff, reference_time=reference_time)
-        if entry is None:
-            continue
-        candidates.append(entry)
-        stale_run_ids.add(entry["run_id"])
-    candidates.sort(key=lambda item: (int(item["age_days"]), str(item["run_id"])), reverse=True)
-    return candidates, stale_run_ids
-
-
-def _build_run_entry(
-    *,
-    run_dir: Path,
-    cutoff: datetime,
-    reference_time: datetime,
-) -> dict[str, Any] | None:
-    metadata_path = run_dir / "run_metadata.json"
-    if not metadata_path.exists():
-        last_modified = _last_modified_utc(run_dir)
-        if last_modified > cutoff:
-            return None
-        return {
-            "run_id": run_dir.name,
-            "run_root": str(run_dir),
-            "age_days": _age_days(last_modified, reference_time),
-            "started_at_utc": None,
-            "write_phase_status": None,
-            "print_phase_status": None,
-            "mail_move_phase_status": None,
-            "reason": "old_run_artifact_missing_metadata",
-        }
-
-    try:
-        payload = json.loads(metadata_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        last_modified = _last_modified_utc(metadata_path)
-        if last_modified > cutoff:
-            return None
-        return {
-            "run_id": run_dir.name,
-            "run_root": str(run_dir),
-            "age_days": _age_days(last_modified, reference_time),
-            "started_at_utc": None,
-            "write_phase_status": None,
-            "print_phase_status": None,
-            "mail_move_phase_status": None,
-            "reason": "old_run_artifact_unreadable_metadata",
-        }
-
-    if not isinstance(payload, dict):
-        raise ValueError(f"Run metadata must be a JSON object: {metadata_path}")
-
-    started_at_utc = _parse_timestamp(payload.get("started_at_utc")) or _last_modified_utc(metadata_path)
-    if started_at_utc > cutoff:
-        return None
-    if not _run_is_retention_candidate(payload):
-        return None
-    return {
-        "run_id": str(payload.get("run_id", run_dir.name)),
-        "run_root": str(run_dir),
-        "age_days": _age_days(started_at_utc, reference_time),
-        "started_at_utc": payload.get("started_at_utc"),
-        "write_phase_status": payload.get("write_phase_status"),
-        "print_phase_status": payload.get("print_phase_status"),
-        "mail_move_phase_status": payload.get("mail_move_phase_status"),
-        "reason": "old_terminal_run_artifact",
-    }
-
-
-def _run_is_retention_candidate(payload: dict[str, Any]) -> bool:
-    write_phase_status = str(payload.get("write_phase_status", "")).strip()
-    print_phase_status = str(payload.get("print_phase_status", "")).strip()
-    mail_move_phase_status = str(payload.get("mail_move_phase_status", "")).strip()
-    if write_phase_status in {
-        "prevalidating_targets",
-        "prevalidated",
-        "applying",
-        "uncertain_not_committed",
-    }:
-        return False
-    if print_phase_status in {"printing", "uncertain_incomplete"}:
-        return False
-    if mail_move_phase_status in {"moving", "uncertain_incomplete"}:
-        return False
-    return True
-
-
-def _collect_stale_backups(
-    *,
-    backup_root: Path,
-    workflow_id: WorkflowId,
-    cutoff: datetime,
-    reference_time: datetime,
-    stale_run_ids: set[str],
-) -> list[dict[str, Any]]:
-    workflow_root = backup_root / workflow_id.value
-    if not workflow_root.exists():
-        return []
-
-    candidates: list[dict[str, Any]] = []
-    for backup_dir in workflow_root.iterdir():
-        if not backup_dir.is_dir():
-            continue
-        modified = _last_modified_utc(backup_dir)
-        if modified > cutoff:
-            continue
-        run_id = backup_dir.name
-        reason = "backup_for_stale_run" if run_id in stale_run_ids else "orphan_or_untracked_old_backup"
-        candidates.append(
-            {
-                "run_id": run_id,
-                "backup_root": str(backup_dir),
-                "age_days": _age_days(modified, reference_time),
-                "reason": reason,
-            }
-        )
-    candidates.sort(key=lambda item: (int(item["age_days"]), str(item["run_id"])), reverse=True)
-    return candidates
 
 
 def _collect_stale_reports(
@@ -235,7 +168,7 @@ def _collect_stale_reports(
             {
                 "artifact_type": artifact_type,
                 "path": str(path),
-                "age_days": _age_days(modified, reference_time),
+                **_age_info(modified, reference_time),
                 "reason": f"old_{artifact_type}",
             }
         )

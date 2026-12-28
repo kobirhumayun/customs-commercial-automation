@@ -15,6 +15,7 @@ def build_workflow_summary(
     workflow_id: WorkflowId,
     recent_limit: int = 10,
     queue_limit: int = 10,
+    report_root: Path | None = None,
 ) -> dict[str, Any]:
     if recent_limit <= 0:
         raise ValueError("Workflow summary recent run limit must be greater than zero.")
@@ -22,6 +23,7 @@ def build_workflow_summary(
         raise ValueError("Workflow summary queue limit must be greater than zero.")
 
     recent_runs = list_workflow_runs(
+        report_root=report_root,
         run_artifact_root=run_artifact_root,
         workflow_id=workflow_id,
         limit=recent_limit,

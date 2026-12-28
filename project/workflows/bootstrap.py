@@ -32,6 +32,7 @@ from project.workflows.orchestrator import initialize_mail_outcomes
 from project.utils.time import utc_timestamp, validate_timezone
 from project.workflows.registry import WorkflowDescriptor
 from project.workflows.runtime import WorkflowRuntimeState
+from project.workflows.write_evidence import LiveWriteEvidence
 
 
 @dataclass(slots=True, frozen=True)
@@ -52,6 +53,8 @@ def initialize_workflow_run(
     rule_pack: LoadedRulePack,
     mail_snapshot: list[EmailMessage] | None = None,
     folder_gateway: OutlookFolderGateway | None = None,
+    *,
+    reserve_live_plan: bool = False,
 ) -> InitializedWorkflowRun:
     workflow_timezone = validate_timezone(config.state_timezone)
     workflow_year = datetime.now(tz=workflow_timezone).year
@@ -73,6 +76,9 @@ def initialize_workflow_run(
         run_id=run_id,
     )
     master_workbook_path = config.resolve_existing_master_workbook_path(workflow_year)
+    if reserve_live_plan:
+        # Mark the run incomplete before the first placeholder artifact can be read.
+        LiveWriteEvidence.begin(artifact_paths, master_workbook_path)
     current_workbook_hash = sha256_file(master_workbook_path)
     backup_hash = copy_workbook_backup(master_workbook_path, artifact_paths.backup_workbook_path)
     staged_write_plan_hash = canonical_json_hash([])

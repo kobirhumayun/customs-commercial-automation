@@ -300,6 +300,9 @@ class PrintAnnotationChecklistTests(unittest.TestCase):
             ["SL.No.", "Commercial File No.", "L/C & S/C No.", "Name of Buyers"],
         )
         self.assertIn('rowspan="2"', result.html)
+        self.assertIn('<div class="export-checklist"', result.html)
+        self.assertIn(".export-checklist { overflow: auto;", result.html)
+        self.assertIn(".export-checklist table { width: max-content;", result.html)
         self.assertIn("Commercial File No.", result.html)
         self.assertEqual(result.html.count("Export subject"), 1)
         self.assertIn("LC-0043.pdf<br>PI-0043.pdf", result.html)

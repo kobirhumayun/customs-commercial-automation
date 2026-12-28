@@ -119,25 +119,7 @@ def _build_queue_reasons(run: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def _is_recovery_candidate(run: dict[str, Any]) -> bool:
-    write_phase_status = str(run.get("write_phase_status") or "")
-    print_phase_status = str(run.get("print_phase_status") or "")
-    mail_move_phase_status = str(run.get("mail_move_phase_status") or "")
-    return (
-        write_phase_status in {
-            "prevalidating_targets",
-            "prevalidated",
-            "applying",
-            "uncertain_not_committed",
-        }
-        or print_phase_status in {
-            "printing",
-            "uncertain_incomplete",
-        }
-        or mail_move_phase_status in {
-            "moving",
-            "uncertain_incomplete",
-        }
-    )
+    return bool(run.get("completion", {}).get("recovery_reason"))
 
 
 def _queue_priority(queue_reasons: list[dict[str, str]]) -> str:

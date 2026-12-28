@@ -22,6 +22,7 @@ def build_workflow_handoff_export(
     handoff_limit: int = 10,
 ) -> dict[str, Any]:
     workflow_summary = build_workflow_summary(
+        report_root=report_root,
         run_artifact_root=run_artifact_root,
         workflow_id=workflow_id,
         recent_limit=recent_limit,

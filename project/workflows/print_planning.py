@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from project.models import (
@@ -29,6 +29,29 @@ class PrintPlanningResult:
     run_report: RunReport
     mail_outcomes: list[MailOutcomeRecord]
     print_batches: list[PrintBatch]
+
+
+def _print_priority(document: dict[str, Any]) -> int:
+    """Rank the filename for printing independently of business classification."""
+    filename = (
+        document.get("attachment_name")
+        or document.get("normalized_filename")
+        or document["destination_path"]
+    )
+    stem = PureWindowsPath(str(filename)).stem.upper()
+    if stem.startswith("UD-"):
+        return 0
+    if stem.endswith("-EXP"):
+        return 1
+    if stem.startswith("IP-"):
+        return 2
+    if stem.startswith("LC"):
+        return 3
+    if stem.startswith("SC"):
+        return 4
+    if stem.startswith(("PI", "PDL")):
+        return 5
+    return 6
 
 
 def plan_print_batches(
@@ -71,6 +94,9 @@ def plan_print_batches(
     verification_index = _build_manual_verification_index(manual_verification_bundle)
     for print_group_index, (_earliest_row, _mail_order, outcome) in enumerate(candidates):
         printable_documents = _newly_saved_documents(outcome)
+        if outcome.workflow_id in {WorkflowId.EXPORT_LC_SC, WorkflowId.UD_IP_EXP}:
+            # Sort the filtered copy only, before deriving hashes and checklist records.
+            printable_documents.sort(key=_print_priority)
         document_path_hashes = [
             sha256_hex_text(str(saved_document["destination_path"]))
             for saved_document in printable_documents

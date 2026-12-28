@@ -1,0 +1,18 @@
+{
+  "schema_id": "import_btb_lc_workflow",
+  "schema_version": "1.1.0",
+  "report_schema_version": "1.1.0",
+  "workflow_id": "import_btb_lc",
+  "run_id": "run-20250101T000000Z-import_btb_lc-12345678",
+  "launcher_path": "current_full",
+  "state_timezone": "Asia/Dhaka",
+  "started_at_utc": "2025-01-01T00:00:00Z",
+  "completed_at_utc": "2025-01-01T00:00:00Z",
+  "overall_decision": "pass",
+  "summary": {"pass": 0, "warning": 0, "hard_block": 0, "staged": 0, "duplicate_only": 0},
+  "document_outcomes": [],
+  "mail_outcomes": [],
+  "staged_write_plan": [],
+  "write_execution": {"requested": true, "status": "no_writes", "commit_marker": null},
+  "mail_move": {"requested": true, "status": "completed", "operations": []}
+}

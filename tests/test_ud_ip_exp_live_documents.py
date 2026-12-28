@@ -23,7 +23,8 @@ from project.storage import create_run_artifact_layout
 from project.storage import SimulatedAttachmentContentProvider
 from project.workbook import WorkbookHeader, WorkbookRow, WorkbookSnapshot
 from project.workflows.mail_moves import execute_mail_moves
-from project.workflows.print_planning import plan_print_batches
+from project.workflows.print_planning import build_print_plan_payload, plan_print_batches
+from tests.print_evidence import record_submissions
 from project.workflows.registry import get_workflow_descriptor
 from project.workflows.snapshot import SourceAttachmentRecord, SourceEmailRecord, build_email_snapshot
 from project.workflows.ud_ip_exp import prepare_live_ud_ip_exp_documents
@@ -640,6 +641,7 @@ class UDIPEXPLiveDocumentTests(unittest.TestCase):
                 planning_result.run_report,
                 print_phase_status=PrintPhaseStatus.COMPLETED,
             )
+            record_submissions(artifact_paths.run_root, build_print_plan_payload(planning_result.print_batches))
             moved_report, moved_outcomes, move_operations, move_discrepancies = execute_mail_moves(
                 run_report=completed_print_report,
                 mail_outcomes=planning_result.mail_outcomes,

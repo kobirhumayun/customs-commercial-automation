@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from project.reporting.execution import render_execution
+
 from datetime import date, datetime
 import webbrowser
 from dataclasses import dataclass, replace
@@ -493,6 +495,7 @@ def validate_bb_dashboard_verification_run(
 
 def refresh_bb_dashboard_verification_report(
     *, result: BBDashboardVerificationResult, validation_result: ValidationBatchResult,
+    execution_summary: dict | None = None,
 ) -> BBDashboardVerificationResult:
     """Refresh only BB presentation after shared write processing has finished."""
     run = validation_result.run_report
@@ -527,6 +530,8 @@ def refresh_bb_dashboard_verification_report(
     }
     payload = {**result.report_payload, "write_phase_status": run.write_phase_status.value,
                "workbook_write": outcome}
+    if execution_summary is not None:
+        payload["execution_summary"] = execution_summary
     return replace(result, validation_result=validation_result, report_payload=payload,
                    report_html=_build_report_html(report_payload=payload))
 
@@ -1884,6 +1889,8 @@ def _build_report_html(*, report_payload: dict[str, object]) -> str:
 
 
 def _render_workbook_write_outcome(payload: dict[str, object]) -> str:
+    if payload.get("execution_summary"):
+        return render_execution(payload["execution_summary"])
     outcome = payload.get("workbook_write")
     if not isinstance(outcome, dict):
         return ""

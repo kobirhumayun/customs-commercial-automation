@@ -3,11 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from project.models import MailMovePhaseStatus, MailOutcomeRecord, MailProcessingStatus, RunReport, WriteOperation
+from project.models import MailMovePhaseStatus, MailOutcomeRecord, MailProcessingStatus, RunReport, WorkflowId, WriteOperation
 from project.storage import RunArtifactPaths
 from project.workflows.duplicate_handling import classify_write_disposition, summarize_duplicate_decision_reasons
 from project.workflows.document_verification import summarize_manual_document_verification
 from project.workflows.mail_moves import summarize_mail_move_policy
+from project.workflows.run_completion import completion_view
 
 
 def summarize_run_status(
@@ -20,7 +21,13 @@ def summarize_run_status(
     mail_status_counts = _mail_processing_status_counts(mail_outcomes)
     duplicate_summary = summarize_duplicate_file_handling(mail_outcomes)
     consistency_checks = _summarize_consistency_checks(run_report)
+    completion = completion_view(artifact_paths.run_root)
+    if completion.get("timestamp_missing") and not consistency_checks["issues"]:
+        consistency_checks = {"overall_status": "attention", "issue_count": 1, "issues": [{
+            "code": "terminal_run_missing_completed_at_utc", "message": "Terminal run has no completion timestamp."
+        }]}
     return {
+        "completion": completion,
         "run_id": run_report.run_id,
         "workflow_id": run_report.workflow_id.value,
         "started_at_utc": run_report.started_at_utc,
@@ -42,15 +49,17 @@ def summarize_run_status(
                 ),
             },
             "print": {
+                "applicable": completion["print_applicable"],
                 "status": run_report.print_phase_status.value,
                 "planned_group_count": len(run_report.print_group_order),
                 "completion_marker_count": _count_json_files(artifact_paths.print_markers_dir),
                 "successful_mail_count": _count_mails_at_or_beyond(
                     mail_outcomes,
                     minimum_status=MailProcessingStatus.PRINTED,
-                ),
+                ) if completion["print_applicable"] else 0,
             },
             "mail_moves": {
+                "applicable": completion["mail_move_applicable"],
                 "status": run_report.mail_move_phase_status.value,
                 "planned_operation_count": len(
                     {
@@ -176,6 +185,7 @@ def _summarize_consistency_checks(run_report: RunReport) -> dict[str, Any]:
     issues: list[dict[str, str]] = []
     if (
         run_report.mail_move_phase_status == MailMovePhaseStatus.COMPLETED
+        and run_report.workflow_id != WorkflowId.IMPORT_BTB_LC
         and not str(run_report.completed_at_utc or "").strip()
     ):
         issues.append(

@@ -21,6 +21,7 @@ def build_workflow_dashboard_markdown(
     retention_days: int = 30,
 ) -> str:
     workflow_summary = build_workflow_summary(
+        report_root=report_root,
         run_artifact_root=run_artifact_root,
         workflow_id=workflow_id,
         recent_limit=recent_limit,
@@ -58,7 +59,10 @@ def build_workflow_dashboard_markdown(
         f"- Handled with no action needed: {workflow_summary['summary_counts']['handled_no_action_count']}",
         f"- Duplicate-only handled runs: {workflow_summary['summary_counts']['duplicate_only_handled_count']}",
         f"- No-write/no-op handled runs: {workflow_summary['summary_counts']['no_write_noop_handled_count']}",
-        f"- Retention stale runs: {retention_summary['summary_counts']['stale_run_count']}",
+        f"- Terminal runs at reporting age: {retention_summary['summary_counts']['stale_run_count']}",
+        f"- Protected runs: {retention_summary['summary_counts']['protected_run_count']}",
+        f"- Protected backups: {retention_summary['summary_counts']['protected_backup_count']}",
+        f"- Unmatched backups at reporting age: {retention_summary['summary_counts']['unmatched_backup_count']}",
         f"- Generated summaries on disk: {summary_catalog['summary_counts']['total_summary_count']}",
         "",
         "## Operator Queue",
@@ -119,7 +123,8 @@ def build_workflow_dashboard_markdown(
     lines.extend(
         [
             "",
-            f"## Retention Candidates Older Than {retention_days} Days",
+            f"## Informational age report from {retention_days} days",
+            "Preserve artifacts for at least 90 days. This report authorizes no deletion or archival.",
             "",
         ]
     )

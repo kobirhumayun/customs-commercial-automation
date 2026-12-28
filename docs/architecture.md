@@ -91,7 +91,7 @@ Each manually triggered CLI run should follow one explicit execution contract:
 2. **Deterministic mail ordering** â€” sort the snapshotted messages by `ReceivedTime` converted to the configured workflow state timezone (current deployment basis: Bangladesh Standard Time, UTC+06:00), then tie-break by ascending Outlook `EntryID`; persist this ordered list in run metadata before mail processing starts.
 3. **Mail-level validation** â€” iterate the ordered snapshot, save only new PDFs, extract entities, validate against ERP and workbook context, and build proposed write/print/move outcomes per mail.
 4. **Batch workbook write** â€” open the yearly master workbook in one controlled write session and apply only the approved write operations for mails that passed validation.
-5. **Batch print planning + print** â€” derive mail-group print order from master-workbook row sequence (group key = originating mail, group rank = earliest row sequence written for that mail), persist final print-group order in run metadata, then print only newly saved PDFs for each group without extra intra-group sorting and insert exactly one blank page between consecutive groups.
+5. **Batch print planning + print** — rank each mail group by its earliest written workbook row, persist the group order, submit eligible newly saved PDFs in the planned document order and insert exactly one blank page between consecutive groups.
 6. **Post-run mail moves** â€” move only successful mails to their destination Outlook folders after workbook writes and printing complete; blocked mails remain in `working`.
 7. **Rerun recovery gate** â€” if the prior run is marked uncertain/incomplete, perform recovery checks against the backup artifact and recorded staged write plan before any new write attempt is allowed, using the shared **Recovery Decision Matrix** contract defined in `docs/workflows.md` (required artifacts, exact outcomes, idempotency checks, and pseudocode flow).
 
@@ -289,9 +289,9 @@ Row-level or workbook-level checksum-only probes are insufficient for recovery s
 - If multiple workbook rows qualify for one import BTB LC, the selected row is the one where the normalized BTB LC value is the highest percentage of the normalized workbook export LC value; if a percentage tie remains, the lowest workbook row index wins.
 - BTB and workbook amount comparisons use exact decimal arithmetic with no floating-point tolerance or currency conversion. The extracted currency must equal the configured single workbook/import currency; missing or different currency hard-blocks.
 - One import LC populates exactly one workbook row.
-- The workflow has no document print phase; it emits the standard run/mail JSON report artifacts plus an import HTML summary report that must include duplicate-only outcomes, filename-mismatch warnings, extraction misses, and no-qualified-row outcomes. The Current Full Path opens that HTML report after terminal mail-move success, while the File Picker Path opens it after report generation completes because no mail-move phase exists there.
+- Import has no document print phase. Current Full records the workbook result and the mail-move outcome before publishing consolidated JSON and HTML. File Picker publishes after the workbook result without Outlook. Both reports cover duplicate-only outcomes, filename mismatches, extraction misses and no-qualified-row outcomes. See [Import batch execution](workflows.md#import-batch-execution-behavior).
 - A mail containing one or more duplicate-only import BTB LC PDFs may still complete post-run mail movement when every non-duplicate import BTB LC in that same mail reaches a successful non-hard-block terminal outcome.
-- A mail containing only duplicate-only import BTB LC PDFs and producing zero new workbook writes remains move-eligible after run-report artifact generation completes.
+- Duplicate-only mail can move without a workbook commit when the batch has no staged writes and recovery checks permit delivery. A batch with staged writes requires a confirmed commit before any move.
 - If any import document in a mail is hard-blocked, the parent mail remains hard-blocked and cannot move, but each other validated import document in that mail may still contribute workbook writes to the run-level atomic batch.
 - Successfully processed import-team emails move from `working` to the Outlook folder `Import` only during the post-run mail-move phase in the Current Full Path; the File Picker Path performs no mail interactions or mail moves.
 
@@ -318,7 +318,7 @@ Row-level or workbook-level checksum-only probes are insufficient for recovery s
 - Triggered automatically after the batch workbook-write phase succeeds for at least one mail in a write-capable workflow.
 - Prints all newly saved PDFs from successful mails in the active run snapshot.
 - Batches are grouped by originating mail and ordered by master-workbook row sequence captured from the staged write outcomes.
-- Within each mail group, all newly saved PDFs are printed in saved/staged order with no extra intra-group sorting.
+- Within each Export LC/SC and UD/IP/EXP mail group, order eligible PDFs by UD, EXP, IP, LC, SC, PI, then others. Preserve saved order within each priority. Derive hashes, annotation records and submission order from this single plan.
 - Inserts exactly one blank page between consecutive mail groups.
 - Persists both mail-iteration order and final print-group order in run JSON metadata for audit replay.
 - Records retries, failures, and operator review requirements in JSON reports.
@@ -687,6 +687,8 @@ Implementation should keep schema definitions in `project/reporting/schemas/` so
 To keep CLI behavior deterministic across operator machines, all workflows must use one explicit configuration and secrets contract.
 
 ### Configuration sources and precedence
+
+The five Windows launchers select one TOML file using explicit `-Config`, then `CCA_CONFIG`. No implicit drive or repository file is selected. The same read-only Python resolver serves preview and live startup. It exposes only workflow, launcher, time zone and selected paths. Use the [operator guide](workflows.md#selecting-a-launcher-environment) for shortcut migration. Report indexes are derived navigation and have no role in state, retention or recovery decisions.
 Configuration values are resolved in this order (highest to lowest):
 1. CLI arguments
 2. Environment variables

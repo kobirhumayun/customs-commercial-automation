@@ -15,7 +15,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from project.cli import _load_erp_provider, main
+from tests.print_evidence import record_submissions
 from project.config import load_workflow_config
+from project.utils.hashing import canonical_json_hash
 from project.models import (
     EmailAttachment,
     EmailMessage,
@@ -6150,6 +6152,19 @@ class CLITests(unittest.TestCase):
                 write_phase_status="committed",
                 mail_move_phase_status="not_started",
             )
+            # Model a confirmed legacy write before exercising the downstream CLI.
+            meta = json.loads(run_metadata_path.read_text(encoding="utf-8"))
+            count = len(json.loads((artifact_root / "staged_write_plan.json").read_text(encoding="utf-8")))
+            marker = {key: meta[key] for key in (
+                "run_id", "workflow_id", "run_start_backup_hash", "staged_write_plan_hash",
+                "tool_version", "rule_pack_version",
+            )}
+            marker.update(
+                committed_at_utc=meta["started_at_utc"], operation_count=count,
+                mail_iteration_order_hash=canonical_json_hash(meta["mail_iteration_order"]),
+                post_write_probe_summary={"matches_post_write": count, "matches_pre_write": 0, "mismatch_unknown": 0},
+            )
+            (artifact_root / "write_commit_marker.json").write_text(json.dumps(marker), encoding="utf-8")
             plan_buffer = io.StringIO()
             with redirect_stdout(plan_buffer):
                 plan_exit_code = main(
@@ -6190,6 +6205,7 @@ class CLITests(unittest.TestCase):
                 print_phase_status="completed",
                 mail_move_phase_status="not_started",
             )
+            record_submissions(artifact_root, print_plan)
             completed_move_buffer = io.StringIO()
             with redirect_stdout(completed_move_buffer):
                 completed_move_exit_code = main(

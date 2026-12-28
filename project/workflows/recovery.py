@@ -21,6 +21,8 @@ from project.models import (
 from project.utils.hashing import HASH_ALGORITHM, HEX_DIGEST_LENGTH, canonical_json_hash, sha256_file
 from project.utils.time import utc_timestamp
 from project.workbook import WorkbookSnapshot, resolve_export_header_mapping, resolve_ud_ip_exp_header_mapping
+from project.workflows.write_evidence import BINDING, IDENTITY, same_workbook, verify_binding
+from project.workflows.recovery_history import downstream_pending, workbook_owner
 
 
 @dataclass(slots=True, frozen=True)
@@ -49,14 +51,39 @@ def assess_recovery(
     run_dir = run_artifact_root / workflow_id.value / run_id
     backup_dir = backup_root / workflow_id.value / run_id
     try:
+        if not run_id or run_id in (".", "..") or any(c in run_id for c in "/\\:"):
+            raise ArtifactError("Invalid recovery run ID")
+        if not current_workbook_path.is_file():
+            raise ArtifactError(f"Recovery workbook missing at {current_workbook_path}")
         metadata = _load_json(run_dir / "run_metadata.json")
         staged_write_plan_payload = _load_json(run_dir / "staged_write_plan.json")
-    except ArtifactError as exc:
+        if isinstance(metadata, dict) and isinstance(staged_write_plan_payload, list):
+            dedicated_import = workflow_id == WorkflowId.IMPORT_BTB_LC and "launcher_path" in metadata
+            owner = workbook_owner(run_dir)
+            if owner and not same_workbook(owner, current_workbook_path):
+                raise ArtifactError(f"Different workbook for {run_dir}: {owner}")
+            if (metadata.get("run_id") != run_id or metadata.get("workflow_id") != workflow_id.value
+                    or any(not isinstance(op, dict) or op.get("run_id") != run_id for op in staged_write_plan_payload)):
+                raise ArtifactError(f"Inconsistent run or plan identity at {run_dir}")
+            if not staged_write_plan_payload:
+                raise ArtifactError(f"No staged writes to recover at {run_dir}")
+            if dedicated_import or (run_dir / BINDING).exists() or (run_dir / IDENTITY).exists():
+                verify_binding(run_dir, current_workbook_path, metadata, staged_write_plan_payload)
+                ids = [op["write_operation_id"] for op in staged_write_plan_payload]
+                if not all(ids) or len(ids) != len(set(ids)):
+                    raise ArtifactError(f"Ambiguous operation identity at {run_dir}")
+                if not dedicated_import:
+                    downstream_pending(run_dir, metadata)
+            if dedicated_import:
+                from project.workflows.import_btb_lc.evidence import verify_recovery_inputs
+
+                verify_recovery_inputs(run_dir, metadata, staged_write_plan_payload)
+    except (ArtifactError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return RecoveryAssessment(
             run_id=run_id,
             workflow_id=workflow_id,
             outcome="hard_block",
-            current_workbook_hash=(sha256_file(current_workbook_path) if current_workbook_path.exists() else None),
+            current_workbook_hash=(sha256_file(current_workbook_path) if current_workbook_path.is_file() else None),
             backup_hash=None,
             staged_write_plan_hash=None,
             target_probes=[],
@@ -134,6 +161,7 @@ def assess_recovery(
         )
 
     probe_result = _probe_staged_write_plan(
+        dedicated_import=dedicated_import,
         workflow_id=workflow_id,
         run_id=run_id,
         workbook_snapshot=workbook_snapshot,
@@ -315,8 +343,16 @@ def _validate_backup_artifacts(
             )
         )
         return None
-    computed_hash = sha256_file(backup_workbook_path)
-    persisted_backup_hash = backup_hash_path.read_text(encoding="utf-8").strip()
+    try:
+        computed_hash = sha256_file(backup_workbook_path)
+        persisted_backup_hash = backup_hash_path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError) as exc:
+        discrepancies.append(_build_discrepancy(
+            workflow_id=workflow_id, run_id=run_id, code="missing_recovery_artifact",
+            message="Backup evidence is unreadable.", created_at_utc=created_at_utc,
+            details={"backup_root": str(backup_workbook_path.parent), "error": str(exc)},
+        ))
+        return None
     expected_backup_hash = str(metadata.get("run_start_backup_hash", "")).strip()
     if not _is_valid_sha256(expected_backup_hash) or not _is_valid_sha256(persisted_backup_hash):
         discrepancies.append(
@@ -404,12 +440,21 @@ def _validate_staged_write_plan(
 
 def _probe_staged_write_plan(
     *,
+    dedicated_import: bool = False,
     workflow_id: WorkflowId,
     run_id: str,
     workbook_snapshot: WorkbookSnapshot,
     staged_write_plan: list[WriteOperation],
 ) -> dict[str, Any]:
-    mapping = _resolve_workflow_header_mapping(workflow_id, workbook_snapshot)
+    if dedicated_import:
+        from project.workflows.import_btb_lc.workflow import (
+            _import_column_index_by_key, _post_write_value_matches, resolve_import_btb_lc_header_mapping,
+        )
+
+        headers = resolve_import_btb_lc_header_mapping(workbook_snapshot)
+        mapping = _import_column_index_by_key(headers) if headers else None
+    else:
+        mapping = _resolve_workflow_header_mapping(workflow_id, workbook_snapshot)
     if mapping is None:
         return {
             "target_probes": [],
@@ -433,9 +478,19 @@ def _probe_staged_write_plan(
             expected_pre_write_value=operation.expected_pre_write_value,
             expected_post_write_value=operation.expected_post_write_value,
             observed_value=observed_value,
-            sheet_matches=(operation.sheet_name == workbook_snapshot.sheet_name),
+            # Export can append to an empty row outside the existing used range.
+            sheet_matches=(operation.sheet_name == workbook_snapshot.sheet_name
+                           and (row is not None or workflow_id == WorkflowId.EXPORT_LC_SC)),
             column_index=column_index,
         )
+        if dedicated_import:
+            if row is None:
+                classification = "mismatch_unknown"
+            elif column_index is not None and operation.sheet_name == workbook_snapshot.sheet_name:
+                if _post_write_value_matches(observed_value, operation.expected_post_write_value):
+                    classification = "matches_post_write"
+                elif classification != "matches_pre_write":
+                    classification = "mismatch_unknown"
         target_probes.append(
             WorkbookTargetProbe(
                 write_operation_id=operation.write_operation_id,
@@ -463,6 +518,9 @@ def _evaluate_resume_idempotency(
     run_dir: Path,
     created_at_utc: str,
 ) -> DiscrepancyReport | None:
+    if (run_dir / BINDING).exists():
+        # Bound runs already checked the applicable plans and receipts, including zero groups.
+        return None
     print_phase_status = str(metadata.get("print_phase_status", ""))
     mail_move_phase_status = str(metadata.get("mail_move_phase_status", ""))
     print_markers_dir = run_dir / "print_markers"
@@ -505,6 +563,10 @@ def _resolve_workflow_header_mapping(
         return resolve_export_header_mapping(workbook_snapshot)
     if workflow_id == WorkflowId.UD_IP_EXP:
         return resolve_ud_ip_exp_header_mapping(workbook_snapshot)
+    if workflow_id == WorkflowId.BB_DASHBOARD_VERIFICATION:
+        from project.workbook import resolve_bb_dashboard_header_mapping
+
+        return resolve_bb_dashboard_header_mapping(workbook_snapshot)
     return {}
 
 

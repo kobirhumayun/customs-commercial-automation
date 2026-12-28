@@ -1,6 +1,8 @@
 # Ready-to-fill local config template shared across current and future workflows.
 # Copy this file outside git-tracked paths or rename it locally before use.
 # Do not commit real credentials, real profile secrets, or protected EntryIDs.
+# Select this environment with -Config or CCA_CONFIG. Replace every example path.
+# Preview the shortcut with -PreviewCommand before the first live run.
 
 state_timezone = "Asia/Dhaka"
 
@@ -10,7 +12,11 @@ run_artifact_root = "C:/customs-automation/state/runs"
 backup_root = "C:/customs-automation/state/backups"
 master_workbook_root = "C:/customs-automation/workbooks"
 
-# Optional workflow-specific storage roots.
+# Use the existing stable document base for Export and UD. BB needs no document root.
+document_root = "C:/customs-automation/documents-live-click"
+# Launcher logs default to <report_root>/launcher_logs.
+# launcher_log_root = "C:/customs-automation/launcher_logs"
+# Both Import shortcuts require their own stable document base.
 # Example for `import_btb_lc`:
 import_document_root = "C:/customs-automation/import-documents"
 import_amount_currency = "USD"

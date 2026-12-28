@@ -35,6 +35,7 @@ def build_workflow_recovery_packet(
         if not run_id:
             continue
         artifact_paths = create_run_artifact_layout(
+            create=False,
             run_artifact_root=run_artifact_root,
             backup_root=backup_root,
             workflow_id=workflow_id.value,
@@ -47,7 +48,7 @@ def build_workflow_recovery_packet(
                 workflow_id=workflow_id,
                 run_id=run_id,
             )
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             load_error_count += 1
             packet_runs.append(
                 {
