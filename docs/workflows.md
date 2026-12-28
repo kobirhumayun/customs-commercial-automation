@@ -872,10 +872,10 @@ Both dedicated handlers pass the configured run and backup roots independently. 
 
 Keep the approved Import plan in its existing allocation order. Operations retain their original document IDs in the mail slot. Resolve them to mail or synthetic file units through the persisted document index. The canonical plan and consolidated report use the same SHA-256. For Current Full, retain the original logical source path for document identity even when the canonical evidence copy lives under the run. Publish compatible source and extraction copies only where they cannot replace earlier evidence. File Picker records the actual selected input path and hash and never copies the selected PDF.
 
-Record validation evidence, probes and the confirmed write marker before permitting transport. Persist eligible move identities and pending intent before issuing Outlook calls, followed immediately by the receipt or failure evidence. An unresolved intent is not permission to retry. Only the dedicated Current Full path owns transport. No generic print or mail execution is enabled by these artifacts. Automatic discovery of other unresolved runs is outside Phase 6C.
+Persist validation evidence before mutation. For staged writes, retain probes and require the confirmed write marker before transport. Only Current Full owns transport. An unresolved intent is not permission to retry. No generic print or mail execution is enabled by these artifacts.
 
 ### Launcher paths
-- `Current Full Path`: snapshot mails from Outlook `working`, evaluate relevance, acquire eligible-mail PDFs into run evidence, copy-promote validated import PDFs into the configured storage hierarchy, run the shared import BTB LC validation/workbook/report flow, and open the generated HTML report after terminal success.
+- `Current Full Path`: snapshot Outlook mail from `working`, evaluate relevance, acquire eligible PDFs into run evidence, copy-promote validated import PDFs into configured storage, process the workbook, evaluate mail moves and publish the consolidated reports.
 - `File Picker Path`: start from an operator file picker over previously stored import BTB LC PDFs, bypass Outlook mail intake entirely, run the same shared import BTB LC extraction/validation/workbook/report flow, and generate the same JSON/HTML report outputs.
 - Bundled Windows CMD launchers:
   - Current Full Path: `scripts/run_import_btb_lc_current_live.cmd`
@@ -990,25 +990,31 @@ Record validation evidence, probes and the confirmed write marker before permitt
 - the mail-level extracted identifier arrays remain backward-compatible projections from `import_document_outcomes` and are not authoritative relationship records
 - mail decision is the highest document severity; if any document is `hard_block`, keep the parent mail blocked from movement but retain staged writes belonging to other writable BTB LC documents in that mail
 
-### Batch execution behavior
+### Import batch execution behavior
 - blocked emails remain in `working`
 - this workflow has no document print phase
-- emit the standard run-level and mail-level JSON artifacts plus an HTML report that may summarize affected export-LC groups
-- no separate import-specific JSON summary artifact is required beyond the standard `run_metadata.json` and `mail_outcomes.jsonl`; the canonical import-specific summary artifact is `import_btb_lc_report.html`
+
+1. Persist validation, mail outcomes and the staged write plan. Record the workbook result before evaluating mail movement.
+2. Current Full evaluates the gates below. For eligible moves, save `mail_move_plan.json`, record pending intent before each Outlook call and persist its receipt or failure evidence immediately. Include the returned move outcome in the report, including a blocked, uncertain or unrequested move phase. File Picker skips Outlook, records `mail_move_phase_status=completed` and creates no move artifacts.
+3. Publish the execution summary, then `import_btb_lc_report.json` and its run-named output copy. Render and save `import_btb_lc_report.html` and its output copy. Update the completion timestamp in run metadata only if the write status is not `uncertain_not_committed` and the move status is neither `uncertain_incomplete` nor `hard_blocked`.
+4. After the workflow returns and the CLI publishes the index, the CLI attempts to open the output HTML unless `--no-open-report` was supplied. A browser failure adds `import_report_browser_open_failed` to the returned summary warnings without rewriting the reports or changing mail decisions.
+
+An interruption during transport can leave receipts without a consolidated report. HTML rendering can fail after JSON publication. Check write evidence and per-mail receipts before recovery. Missing reports never justify replay.
+
+#### Import report contents
 - reports must include duplicate-only import BTB LC outcomes, filename-mismatch warnings, import BTB LCs that produced no qualified workbook row, and import mails where no BTB LC PDF was extracted deterministically
 - every import HTML document row must display every available extracted or deterministically derived value even when the document later hard-blocks, including bank, BTB LC number/date/value/currency, ordered seller PI numbers, aggregated ERP PI amount, aggregated ERP PI quantity, related export LC, candidate-row evidence, selected `SL.No.`, decision reasons, warnings, and discrepancies; unavailable values remain visibly blank rather than suppressing other available evidence
 - when seller PI extraction and BTB LC value extraction pass but another extraction field such as Related Export LC hard-blocks, the workflow must still validate all extracted PIs against the ERP import PI register for report evidence; display `Calculated Quantity (Kgs)` only when every extracted PI resolves to valid ERP rows and the aggregated ERP PI total amount exactly matches the extracted BTB LC value; otherwise keep the quantity cell blank and preserve the applicable PI discrepancy; this report-only validation never relaxes the extraction hard block or permits workbook writes
 - import HTML report dates display as `DD/MM/YYYY`; selected workbook targets display `SL.No.` from the workbook as text rather than workbook row index; metadata and summary follow the `bb_dashboard_verification` report layout with a `Generated at: DD/MM/YYYY hh:mm:ss AM/PM (<state_timezone>)` timestamp resolved from config; Related Export LC display omits a leading `LC-` prefix while canonical JSON values remain unchanged
-- automatically open the generated HTML report in the default browser after terminal workflow success; for Outlook-backed runs this occurs after mail-move success, and for the `File Picker Path` it occurs after report generation completes
-- if the HTML report is generated successfully but the browser cannot be opened automatically, append run-scoped warning discrepancy `import_report_browser_open_failed`, atomically refresh run metadata, and keep mail decisions/moves unchanged
-- successfully processed import-team emails with staged writes move to the configured `import_destination_success_entry_id` Outlook `Import` folder only after the batch workbook-write phase commits and run-report artifacts are persisted
+
+#### Current Full movement gates
+- When the batch has staged writes, require a confirmed batch commit before moving any eligible mail to the Outlook `Import` folder configured by `import_destination_success_entry_id`.
 - duplicate-only import BTB LC PDFs inside a mixed mail do not block mail movement; the mail may still move when every import BTB LC in that mail finishes as either duplicate-only/no-write or successful non-hard-block
-- a mail containing only duplicate-only/no-write import BTB LC PDFs may move to `Import` after run-report artifacts are persisted without requiring write-phase commit, because its staged write plan is empty
+- When the entire batch has no staged writes, duplicate-only mail can move without a workbook commit subject to the checks below.
 - Before duplicate-only delivery, check prior writes across workflows for the same workbook. A matching row cannot confirm an interrupted save. Block the entire move batch before publishing intent if write evidence is unresolved. Record the prior run and reason without changing it. An unidentified legacy workbook warrants a warning only. Delivery uncertainty alone remains scoped to the relevant Outlook entries.
 - before publishing a duplicate-only move plan, Current Full checks prior Import runs in the configured state root by Outlook entry ID. A new run ID does not clear an unresolved delivery. If a matching prior move cannot be verified, stop the batch before the first transport call, report `mail_move_gate_unsatisfied` and preserve the original evidence for manual verification
 - a run with no staged writes retains the shared zero-write write-phase behavior; duplicate-only move eligibility is established by `write_disposition=duplicate_only_noop`, not by fabricating a zero-operation workbook commit
 - subject-ineligible Current Full Path mails never move
-- in the `File Picker Path`, there is no Outlook mail movement stage; workbook and report phases still execute, `mail_move_phase_status` is recorded as `completed`, and no mail-move artifacts are produced
 
 ### Minimum import regression matrix
 Before enabling either launcher in production, tests must cover:
