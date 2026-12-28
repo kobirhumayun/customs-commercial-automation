@@ -375,6 +375,8 @@ When recovery outcome is `safe resume`, perform these idempotency gates before r
    - if marker exists but hash/metadata differs from persisted plan, hard-block
 2. **Mail-move idempotency**
    - each mail move has a stable operation id derived from `(run_id, entry_id, destination_folder)`
+   - Export LC/SC, UD/IP/EXP and Import BTB LC Current Full require a fresh receipt matching the planned entry, source and destination. Both acknowledged folders must match the plan. A missing or inconsistent receipt after a transport call leaves delivery `uncertain_incomplete`. Stop before the next mail, retain earlier receipts and verify the Outlook destination manually. Never record the unconfirmed move as successful.
+   - For compatibility, readers accept a persisted receipt without the `acknowledged_source_folder` field if all other checks pass. If present, it must match the planned source. A blank, null or conflicting value cannot confirm delivery.
    - Export LC/SC and UD/IP/EXP must verify all existing move markers before resuming delivery. Skip an already moved mail only when the run, operation, mail, entry, folders, move timestamp and matching destination receipt confirm delivery.
    - A missing or conflicting receipt in an existing marker hard-blocks the batch for manual verification. Preserve the marker and mail eligibility. Never infer success or replay a move to repair missing evidence.
    - resume may move only mails with no completion marker

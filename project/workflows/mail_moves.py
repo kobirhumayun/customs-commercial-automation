@@ -24,7 +24,7 @@ from project.utils.ids import build_mail_move_operation_id
 from project.utils.json import to_jsonable
 from project.utils.time import utc_timestamp
 from project.workflows.recovery_history import (
-    EVIDENCE_ERRORS, check_print_groups, confirmed_move_marker, require_downstream_commit,
+    EVIDENCE_ERRORS, check_print_groups, confirmed_move_marker, confirmed_move_receipt, require_downstream_commit,
 )
 
 
@@ -231,7 +231,13 @@ def execute_mail_moves(
                                                    marker_path, operation.mail_id)
                 continue
             try:
-                move_receipt = provider.move_mail(operation)
+                move_receipt = to_jsonable(provider.move_mail(operation))
+                if not confirmed_move_receipt(
+                    move_receipt, entry=operation.entry_id, source=operation.source_folder,
+                    destination=operation.destination_folder,
+                ):
+                    raise RuntimeError("Outlook did not confirm the planned entry and both folders. "
+                                       "Verify delivery manually before recovery.")
             except MailMoveSourceLocationError as exc:
                 hard_blocked_report = replace(
                     moving_report, mail_move_phase_status=MailMovePhaseStatus.HARD_BLOCKED, completed_at_utc=None)
@@ -253,6 +259,7 @@ def execute_mail_moves(
                 uncertain_report = replace(
                     moving_report,
                     mail_move_phase_status=MailMovePhaseStatus.UNCERTAIN_INCOMPLETE,
+                    completed_at_utc=None,
                 )
                 _persist_run_report(run_report_persistor, uncertain_report)
                 discrepancies.append(
@@ -287,7 +294,7 @@ def execute_mail_moves(
                         updated_mail_outcomes,
                         operation.mail_id,
                     ),
-                    "move_execution_receipt": to_jsonable(move_receipt),
+                    "move_execution_receipt": move_receipt,
                     "moved_at_utc": utc_timestamp(),
                 },
             )

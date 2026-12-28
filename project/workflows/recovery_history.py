@@ -115,6 +115,21 @@ def check_print_groups(root: Path, order: list[str], printing: str) -> bool:
     return pending
 
 
+def confirmed_move_receipt(receipt: object, *, entry: str, source: str, destination: str,
+                           persisted: bool = False) -> bool:
+    """Only historical receipts may omit the source acknowledgment entirely."""
+    return (
+        isinstance(receipt, dict)
+        and all(isinstance(value, str) and value.strip() for value in (entry, source, destination))
+        and receipt.get("entry_id") == entry
+        and receipt.get("source_folder") == source
+        and receipt.get("destination_folder") == destination
+        and (receipt.get("acknowledged_source_folder") == source
+             or (persisted and "acknowledged_source_folder" not in receipt))
+        and receipt.get("acknowledged_destination_folder") == destination
+    )
+
+
 def confirmed_move_marker(marker: object, *, run_id: str, mail_id: str, entry: str,
                           source: str, destination: str) -> bool:
     """Match the persisted move and its Outlook acknowledgment to the planned mail."""
@@ -126,11 +141,9 @@ def confirmed_move_marker(marker: object, *, run_id: str, mail_id: str, entry: s
         marker.get("mail_move_operation_id") == build_mail_move_operation_id(run_id, entry, destination)
         and marker.get("run_id") == run_id and marker.get("mail_id") == mail_id
         and marker.get("move_status") == "moved" and isinstance(moved_at, str) and bool(moved_at.strip())
-        and isinstance(receipt, dict)
-        and marker.get("entry_id") == receipt.get("entry_id") == entry
-        and marker.get("source_folder") == receipt.get("source_folder") == source
-        and marker.get("destination_folder") == receipt.get("destination_folder") == destination
-        and receipt.get("acknowledged_destination_folder") == destination
+        and marker.get("entry_id") == entry and marker.get("source_folder") == source
+        and marker.get("destination_folder") == destination
+        and confirmed_move_receipt(receipt, entry=entry, source=source, destination=destination, persisted=True)
     )
 
 

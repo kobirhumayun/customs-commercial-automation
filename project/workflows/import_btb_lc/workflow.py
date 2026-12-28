@@ -2529,7 +2529,7 @@ def _execute_import_current_mail_moves(
         try:
             receipt = mail_move_provider.move_mail(operation)
             if not confirmed_delivery(to_jsonable(operation), to_jsonable(receipt)):
-                raise RuntimeError("Import mail delivery was not confirmed by a matching destination receipt.")
+                raise RuntimeError("Import mail delivery receipt did not confirm the planned entry and both folders.")
         except Exception as exc:
             evidence.move_marker({**to_jsonable(operation), "move_status": "uncertain_incomplete",
                                   "move_execution_receipt": to_jsonable(receipt),

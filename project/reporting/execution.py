@@ -14,7 +14,7 @@ from project.storage.artifacts import RunArtifactPaths, atomic_write_text, write
 from project.utils.hashing import canonical_json_hash, sha256_file
 from project.utils.ids import build_mail_move_operation_id, build_print_completion_marker_id, build_print_group_id
 from project.utils.time import utc_timestamp, validate_timezone
-from project.workflows.recovery_history import has_print_receipt
+from project.workflows.recovery_history import confirmed_move_receipt, has_print_receipt
 from project.workflows.write_evidence import BINDING, verify_binding
 
 ERRORS = (ArtifactError, OSError, ValueError, KeyError, TypeError, AttributeError)
@@ -162,10 +162,10 @@ def _moves(paths, meta, units, applicable):
                 and path.stem == build_mail_move_operation_id(
                     paths.run_root.name, marker["entry_id"], marker["destination_folder"])
                 and marker.get("mail_id") in expected and marker["mail_id"] not in receipts
-                and isinstance(receipt, dict)
-                and all(receipt.get(k) == marker.get(k) for k in ("entry_id", "source_folder", "destination_folder"))
+                and marker.get("source_folder") == meta.get("resolved_source_folder_entry_id")
                 and marker.get("destination_folder") == meta.get("resolved_destination_folder_entry_id")
-                and receipt.get("acknowledged_destination_folder") == marker.get("destination_folder")):
+                and confirmed_move_receipt(receipt, entry=marker["entry_id"], source=marker.get("source_folder"),
+                                           destination=marker["destination_folder"], persisted=True)):
             receipts.add(marker["mail_id"])
             adapters.add(receipt.get("adapter_name") or "unknown")
         else:

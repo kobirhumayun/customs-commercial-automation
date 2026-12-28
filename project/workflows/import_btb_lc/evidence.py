@@ -20,7 +20,7 @@ from project.utils.hashing import canonical_json_hash, sha256_file
 from project.utils.ids import build_mail_id, build_mail_move_operation_id
 from project.utils.json import to_jsonable
 from project.utils.time import utc_timestamp
-from project.workflows.recovery_history import workbook_paths
+from project.workflows.recovery_history import confirmed_move_receipt, workbook_paths
 from project.workflows.run_index import unresolved_runs
 from project.workflows.write_evidence import BINDING, IDENTITY, LiveWriteEvidence, same_workbook, verify_binding
 
@@ -61,10 +61,11 @@ def verify_probes(root: Path, plan: list, probes: list, *, post_write: bool) -> 
         raise ArtifactError(f"Invalid Import target probes: {path}")
 
 
-def confirmed_delivery(operation: dict, receipt: object) -> bool:
-    return (isinstance(receipt, dict)
-            and all(receipt.get(k) == operation[k] for k in ("entry_id", "source_folder", "destination_folder"))
-            and receipt.get("acknowledged_destination_folder") == operation["destination_folder"])
+def confirmed_delivery(operation: dict, receipt: object, *, persisted: bool = False) -> bool:
+    return confirmed_move_receipt(
+        receipt, entry=operation["entry_id"], source=operation["source_folder"],
+        destination=operation["destination_folder"], persisted=persisted,
+    )
 
 
 def verify_sources(sources: list) -> None:
@@ -112,7 +113,7 @@ def verify_move_evidence(root: Path, meta: dict) -> None:
             if (not isinstance(marker, dict) or marker.get("move_status") != "moved"
                     or operation["mail_move_operation_id"] != identity or operation["run_id"] != root.name
                     or not marker.get("moved_at_utc")
-                    or not confirmed_delivery(operation, marker.get("move_execution_receipt"))
+                    or not confirmed_delivery(operation, marker.get("move_execution_receipt"), persisted=True)
                     or any(marker.get(k) != operation[k] for k in (
                         "run_id", "mail_id", "mail_move_operation_id", "entry_id", "source_folder", "destination_folder"
                     ))):
