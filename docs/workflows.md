@@ -375,7 +375,8 @@ When recovery outcome is `safe resume`, perform these idempotency gates before r
    - if marker exists but hash/metadata differs from persisted plan, hard-block
 2. **Mail-move idempotency**
    - each mail move has a stable operation id derived from `(run_id, entry_id, destination_folder)`
-   - resume must skip mails already marked moved with matching destination and timestamp evidence
+   - Export LC/SC and UD/IP/EXP must verify all existing move markers before resuming delivery. Skip an already moved mail only when the run, operation, mail, entry, folders, move timestamp and matching destination receipt confirm delivery.
+   - A missing or conflicting receipt in an existing marker hard-blocks the batch for manual verification. Preserve the marker and mail eligibility. Never infer success or replay a move to repair missing evidence.
    - resume may move only mails with no completion marker
    - if mail is no longer in expected source folder and no valid completion marker exists, hard-block
 3. **Cross-phase gate**

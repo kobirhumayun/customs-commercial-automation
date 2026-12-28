@@ -115,6 +115,25 @@ def check_print_groups(root: Path, order: list[str], printing: str) -> bool:
     return pending
 
 
+def confirmed_move_marker(marker: object, *, run_id: str, mail_id: str, entry: str,
+                          source: str, destination: str) -> bool:
+    """Match the persisted move and its Outlook acknowledgment to the planned mail."""
+    if not isinstance(marker, dict):
+        return False
+    receipt = marker.get("move_execution_receipt")
+    moved_at = marker.get("moved_at_utc")
+    return (
+        marker.get("mail_move_operation_id") == build_mail_move_operation_id(run_id, entry, destination)
+        and marker.get("run_id") == run_id and marker.get("mail_id") == mail_id
+        and marker.get("move_status") == "moved" and isinstance(moved_at, str) and bool(moved_at.strip())
+        and isinstance(receipt, dict)
+        and marker.get("entry_id") == receipt.get("entry_id") == entry
+        and marker.get("source_folder") == receipt.get("source_folder") == source
+        and marker.get("destination_folder") == receipt.get("destination_folder") == destination
+        and receipt.get("acknowledged_destination_folder") == destination
+    )
+
+
 def downstream_pending(root: Path, meta: dict) -> bool:
     """Check the existing plans and markers without acknowledging or executing anything."""
     workflow = WorkflowId(root.parent.name)
@@ -160,14 +179,9 @@ def downstream_pending(root: Path, meta: dict) -> bool:
         if not path.exists() and moving in ("not_started", "hard_blocked") and unit.get("processing_status") != "moved":
             pending = True
             continue
-        marker = read(path)
-        receipt = marker.get("move_execution_receipt") or {}
-        if (marker.get("mail_move_operation_id") != identity or marker.get("entry_id") != entry
-                or marker.get("run_id") != root.name or marker.get("move_status") != "moved"
-                or unit.get("mail_move_operation_id") not in (None, identity)
-                or marker.get("destination_folder") != destination or marker.get("source_folder") != source
-                or marker.get("mail_id") != unit["mail_id"] or not marker.get("moved_at_utc")
-                or receipt.get("entry_id") != entry or receipt.get("acknowledged_destination_folder") != destination):
+        if (unit.get("mail_move_operation_id") not in (None, identity)
+                or not confirmed_move_marker(read(path), run_id=root.name, mail_id=unit["mail_id"],
+                                             entry=entry, source=source, destination=destination)):
             raise ArtifactError(f"Unconfirmed mail delivery at {path}")
     if any(path.stem not in expected for path in move_dir.glob("*.json")):
         raise ArtifactError(f"Unexpected mail receipt at {move_dir}")

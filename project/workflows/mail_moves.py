@@ -23,7 +23,9 @@ from project.storage.artifacts import write_json
 from project.utils.ids import build_mail_move_operation_id
 from project.utils.json import to_jsonable
 from project.utils.time import utc_timestamp
-from project.workflows.recovery_history import EVIDENCE_ERRORS, check_print_groups, require_downstream_commit
+from project.workflows.recovery_history import (
+    EVIDENCE_ERRORS, check_print_groups, confirmed_move_marker, require_downstream_commit,
+)
 
 
 def build_mail_move_operations(
@@ -167,6 +169,24 @@ def execute_mail_moves(
             # Preserve eligibility for an explicit retry after evidence review.
             return blocked, mail_outcomes, [], [issue]
 
+    # Check the entire batch before any new Outlook call, including previously moved units.
+    confirmed = set()
+    source = str(run_report.resolved_source_folder_entry_id).strip()
+    destination = str(run_report.resolved_destination_folder_entry_id).strip()
+    by_id = {
+        build_mail_move_operation_id(run_report.run_id, item.source_entry_id, destination): item
+        for item in updated_mail_outcomes
+        if item.mail_move_operation_id or item.processing_status == MailProcessingStatus.MOVED
+    }
+    for path in artifact_paths.mail_move_markers_dir.glob("*.json"):
+        item = by_id.get(path.stem)
+        if (item is None or item.mail_move_operation_id not in (None, path.stem)
+                or not _confirmed_marker(path, run_report.run_id, item.mail_id, item.source_entry_id,
+                                         source, destination)):
+            return _block_unconfirmed_move(run_report, mail_outcomes, run_report_persistor, path,
+                                           item.mail_id if item else None)
+        confirmed.add(path.stem)
+
     discrepancies: list[DiscrepancyReport] = []
     moving_report = replace(run_report, mail_move_phase_status=MailMovePhaseStatus.MOVING)
     _persist_run_report(run_report_persistor, moving_report)
@@ -174,25 +194,12 @@ def execute_mail_moves(
     try:
         for operation in move_operations:
             marker_path = artifact_paths.mail_move_markers_dir / f"{operation.mail_move_operation_id}.json"
-            marker_state = _check_existing_marker(marker_path, operation)
-            if marker_state == "matched":
+            if operation.mail_move_operation_id in confirmed or marker_path.exists():
+                if not _confirmed_marker(marker_path, operation.run_id, operation.mail_id, operation.entry_id,
+                                         source, destination):
+                    return _block_unconfirmed_move(moving_report, mail_outcomes, run_report_persistor,
+                                                   marker_path, operation.mail_id)
                 continue
-            if marker_state == "mismatch":
-                hard_blocked_report = replace(moving_report, mail_move_phase_status=MailMovePhaseStatus.HARD_BLOCKED)
-                _persist_run_report(run_report_persistor, hard_blocked_report)
-                discrepancies.append(
-                    _build_discrepancy(
-                        run_report=run_report,
-                        code="mail_move_marker_mismatch",
-                        message="An existing mail-move completion marker conflicted with the planned move identity.",
-                        details={
-                            "mail_move_operation_id": operation.mail_move_operation_id,
-                            "marker_path": str(marker_path),
-                        },
-                        mail_id=operation.mail_id,
-                    )
-                )
-                return hard_blocked_report, _block_mail_moves(updated_mail_outcomes), move_operations, discrepancies
             try:
                 move_receipt = provider.move_mail(operation)
             except MailMoveSourceLocationError as exc:
@@ -327,21 +334,26 @@ def _effective_gate_requirements(
     return require_write_committed, require_print_completed
 
 
-def _check_existing_marker(path: Path, operation: MailMoveOperation) -> str:
-    if not path.exists():
-        return "missing"
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    expected = {
-        "mail_move_operation_id": operation.mail_move_operation_id,
-        "entry_id": operation.entry_id,
-        "source_folder": operation.source_folder,
-        "destination_folder": operation.destination_folder,
-        "mail_id": operation.mail_id,
-    }
-    for key, value in expected.items():
-        if str(payload.get(key, "")).strip() != str(value):
-            return "mismatch"
-    return "matched"
+def _confirmed_marker(path: Path, run_id: str, mail_id: str, entry: str, source: str, destination: str) -> bool:
+    try:
+        marker = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return confirmed_move_marker(marker, run_id=run_id, mail_id=mail_id, entry=entry,
+                                 source=source, destination=destination)
+
+
+def _block_unconfirmed_move(report, outcomes, persistor, path: Path, mail_id: str | None):
+    blocked = replace(report, mail_move_phase_status=MailMovePhaseStatus.HARD_BLOCKED, completed_at_utc=None)
+    _persist_run_report(persistor, blocked)
+    issue = _build_discrepancy(
+        run_report=report,
+        code="mail_move_marker_mismatch",
+        message="Mail delivery cannot be confirmed. Verify the Outlook destination and move receipt manually.",
+        details={"mail_move_operation_id": path.stem, "marker_path": str(path)},
+        mail_id=mail_id,
+    )
+    return blocked, outcomes, [], [issue]
 
 
 def _mark_moved_mail_outcomes(
