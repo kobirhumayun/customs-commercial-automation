@@ -125,9 +125,32 @@ def execute_mail_moves(
     }:
         raise ValueError("Mail-move execution requires mail_move_phase_status=not_started, moving, or hard_blocked.")
 
+    resuming = (run_report.workflow_id in (WorkflowId.EXPORT_LC_SC, WorkflowId.UD_IP_EXP)
+                and run_report.mail_move_phase_status != MailMovePhaseStatus.NOT_STARTED)
+    destination = str(run_report.resolved_destination_folder_entry_id or "").strip()
+    planning_outcomes = mail_outcomes
+    if resuming:
+        # A source mismatch disables the batch but leaves its planned operation IDs.
+        # Recheck those operations on explicit retry through the normal gates and provider.
+        original_mails = set(run_report.mail_iteration_order)
+        planning_outcomes = []
+        for item in mail_outcomes:
+            if item.mail_move_operation_id is not None and item.processing_status != MailProcessingStatus.MOVED:
+                identity = build_mail_move_operation_id(run_report.run_id, item.source_entry_id, destination)
+                if (item.mail_move_operation_id != identity or item.run_id != run_report.run_id
+                        or item.workflow_id != run_report.workflow_id or item.mail_id not in original_mails
+                        or item.processing_status == MailProcessingStatus.BLOCKED
+                        or item.final_decision not in (FinalDecision.PASS, FinalDecision.WARNING)
+                        or not _mail_move_policy_allows(item)):
+                    return _block_unconfirmed_move(
+                        run_report, mail_outcomes, run_report_persistor,
+                        artifact_paths.mail_move_markers_dir / f"{identity}.json", item.mail_id)
+                item = replace(item, eligible_for_mail_move=True)
+            planning_outcomes.append(item)
+
     updated_mail_outcomes, move_operations = build_mail_move_operations(
         run_report=run_report,
-        mail_outcomes=mail_outcomes,
+        mail_outcomes=planning_outcomes,
     )
     effective_require_write_committed, effective_require_print_completed = _effective_gate_requirements(
         mail_outcomes=updated_mail_outcomes,
@@ -172,7 +195,6 @@ def execute_mail_moves(
     # Check the entire batch before any new Outlook call, including previously moved units.
     confirmed = set()
     source = str(run_report.resolved_source_folder_entry_id).strip()
-    destination = str(run_report.resolved_destination_folder_entry_id).strip()
     by_id = {
         build_mail_move_operation_id(run_report.run_id, item.source_entry_id, destination): item
         for item in updated_mail_outcomes
@@ -186,6 +208,14 @@ def execute_mail_moves(
             return _block_unconfirmed_move(run_report, mail_outcomes, run_report_persistor, path,
                                            item.mail_id if item else None)
         confirmed.add(path.stem)
+
+    # Already moved outcomes are excluded from planning and still need receipts.
+    if resuming:
+        for identity, item in by_id.items():
+            if item.processing_status == MailProcessingStatus.MOVED and identity not in confirmed:
+                return _block_unconfirmed_move(
+                    run_report, mail_outcomes, run_report_persistor,
+                    artifact_paths.mail_move_markers_dir / f"{identity}.json", item.mail_id)
 
     discrepancies: list[DiscrepancyReport] = []
     moving_report = replace(run_report, mail_move_phase_status=MailMovePhaseStatus.MOVING)
@@ -203,7 +233,8 @@ def execute_mail_moves(
             try:
                 move_receipt = provider.move_mail(operation)
             except MailMoveSourceLocationError as exc:
-                hard_blocked_report = replace(moving_report, mail_move_phase_status=MailMovePhaseStatus.HARD_BLOCKED)
+                hard_blocked_report = replace(
+                    moving_report, mail_move_phase_status=MailMovePhaseStatus.HARD_BLOCKED, completed_at_utc=None)
                 _persist_run_report(run_report_persistor, hard_blocked_report)
                 discrepancies.append(
                     _build_discrepancy(
