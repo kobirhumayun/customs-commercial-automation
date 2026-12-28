@@ -82,6 +82,55 @@ def has_print_receipt(receipt: object) -> bool:
     )
 
 
+def valid_acrobat_submission(receipt: object, paths: list[str], *, separator: bool,
+                             marker: dict | None = None) -> bool:
+    """Validate Acrobat submission records offline, without querying a printer or opening PDFs."""
+    if not isinstance(receipt, dict) or str(receipt.get("adapter_name")).strip().lower() != "acrobat":
+        return True  # Other adapters retain their own receipt semantics.
+    commands = receipt.get("command_receipts")
+    count = receipt.get("executed_command_count")
+    if (not has_print_receipt(receipt) or not isinstance(commands, list)
+            or type(count) is not int or count != len(commands)
+            or not isinstance(paths, list) or not all(isinstance(p, str) and p.strip() for p in paths)):
+        return False
+    if marker and marker.get("print_status") == "completed" and not paths:
+        return False
+
+    acknowledged = 0
+    if marker and marker.get("operator_acknowledged_partial_print") is True:
+        acknowledged = marker.get("operator_acknowledged_printed_document_count")
+        timestamp = marker.get("operator_acknowledged_at_utc")
+        if (type(acknowledged) is not int or not 0 < acknowledged <= len(paths)
+                or not isinstance(timestamp, str) or not timestamp.strip()):
+            return False
+    # A manually finalized group does not submit a new separator.
+    if acknowledged and acknowledged == len(paths):
+        separator = False
+    if (receipt.get("blank_separator_printed") is not separator or (separator and not commands)
+            or marker and marker.get("blank_separator_printed", separator) is not separator):
+        return False
+
+    documents = []
+    for index, command in enumerate(commands):
+        if (not isinstance(command, dict) or command.get("adapter_name") != "acrobat"
+                or not isinstance(command.get("acknowledgment_mode"), str)
+                or not command["acknowledgment_mode"].strip()
+                or command.get("returncode") not in (None, 0)
+                or not isinstance(command.get("document_path"), str) or not command["document_path"].strip()
+                or command.get("blank_separator") is not (separator and index == count - 1)):
+            return False
+        if not command["blank_separator"]:
+            documents.append(command["document_path"])
+    # Only an operator-confirmed prefix may contain gaps in command evidence.
+    planned = [str(Path(p)) for p in paths]
+    suffix = planned[acknowledged:]
+    split = len(documents) - len(suffix)
+    if split < 0 or documents[split:] != suffix:
+        return False
+    prefix = iter(planned[:acknowledged])
+    return all(document in prefix for document in documents[:split])
+
+
 def check_print_groups(root: Path, order: list[str], printing: str) -> bool:
     """Validate print evidence and return whether any planned submission is still pending."""
     from project.workflows.print_execution import _check_existing_marker
@@ -103,7 +152,10 @@ def check_print_groups(root: Path, order: list[str], printing: str) -> bool:
                     root.name, batch.mail_id, i, batch.document_path_hashes)):
             raise ArtifactError(f"Invalid print plan identity at {root}")
         status, marker = _check_existing_marker(path, batch)
-        if status == "matched" and not has_print_receipt(marker.get("print_execution_receipt")):
+        if status == "matched" and (
+                not has_print_receipt(marker.get("print_execution_receipt"))
+                or not valid_acrobat_submission(marker["print_execution_receipt"], batch.document_paths,
+                                                separator=i < len(batches) - 1, marker=marker)):
             raise ArtifactError(f"Missing or invalid print execution receipt at {path}")
         if (status == "mismatch" or printing == "completed" and status != "matched"
                 or status == "matched" and marker.get("printed_document_path_hashes") != batch.document_path_hashes

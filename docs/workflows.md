@@ -66,6 +66,8 @@ Phase 6E records BB completion once both refreshed reports have been published a
 
 For Export and UD/IP/EXP runs with a workbook binding, each completed print group needs a matching marker and a `print_execution_receipt` with a nonblank `adapter_name` and `acknowledgment_mode`. Missing or invalid receipts leave completion unresolved. Inspect the marker before taking any action. A receipt confirms submission only. Never reprint automatically to repair missing evidence.
 
+For Acrobat, `executed_command_count` must equal the number of command receipts. Document commands must cover the planned PDFs in order. A trailing blank separator between groups counts as a command and cannot replace a PDF. An operator-confirmed prefix may account for missing commands only within the acknowledged range. Preserve that acknowledgment when resuming the suffix. A fully acknowledged group closes without an extra separator. Contradictory evidence blocks mail movement and prevents reporting the group as submitted. These checks use the recorded submissions without polling the printer or waiting for paper output.
+
 The read-only recovery precheck reports a present but invalid backup workbook or hash under `contradictions` as `invalid_backup_workbook` or `invalid_backup_hash`. Missing or empty files remain under `missing_prerequisites`. The flag `can_attempt_recovery_assessment` indicates whether the required inputs are present. It does not certify integrity or authorize recovery.
 
 ### Operator setup helper: ERP download debugging

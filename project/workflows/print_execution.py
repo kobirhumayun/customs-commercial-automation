@@ -21,7 +21,7 @@ from project.storage.artifacts import write_json
 from project.utils.json import to_jsonable
 from project.utils.time import utc_timestamp
 from project.workflows.print_annotation import PrintAnnotationChecklistError, validate_print_annotation_checklist
-from project.workflows.recovery_history import require_downstream_commit
+from project.workflows.recovery_history import require_downstream_commit, valid_acrobat_submission
 
 
 def execute_print_batches(
@@ -68,10 +68,21 @@ def execute_print_batches(
 
     try:
         for batch_index, batch in enumerate(print_batches):
+            separator = batch_index < len(print_batches) - 1
             marker_path = artifact_paths.print_markers_dir / f"{batch.print_group_id}.json"
             marker_state, marker_payload = _check_existing_marker(marker_path, batch)
-            if marker_state == "matched":
-                continue
+            if marker_state in ("matched", "partial_resumable"):
+                completed = marker_state == "matched"
+                recorded = batch.document_paths
+                if not completed:
+                    recorded = recorded[:len(marker_payload.get("printed_document_path_hashes", []))]
+                if not valid_acrobat_submission(
+                    marker_payload.get("print_execution_receipt"), recorded,
+                    separator=completed and separator, marker=marker_payload,
+                ):
+                    marker_state = "mismatch"
+                elif completed:
+                    continue
             if marker_state == "mismatch":
                 hard_blocked_report = replace(printing_report, print_phase_status=PrintPhaseStatus.HARD_BLOCKED)
                 _persist_run_report(run_report_persistor, hard_blocked_report)
@@ -89,10 +100,16 @@ def execute_print_batches(
                 batch=batch,
                 marker_payload=marker_payload,
             )
+            acknowledgment = {
+                key: prior_partial_payload[key]
+                for key in ("operator_acknowledged_partial_print", "operator_acknowledged_at_utc",
+                            "operator_acknowledged_printed_document_count")
+                if prior_partial_payload and key in prior_partial_payload
+            }
             try:
                 execution_receipt = provider.print_group(
                     resumable_batch,
-                    blank_page_after_group=batch_index < (len(print_batches) - 1),
+                    blank_page_after_group=separator,
                 )
             except PrintAdapterUnavailableError as exc:
                 hard_blocked_report = replace(printing_report, print_phase_status=PrintPhaseStatus.HARD_BLOCKED)
@@ -146,6 +163,7 @@ def execute_print_batches(
                         "document_path_hashes": list(batch.document_path_hashes),
                         "printed_document_path_hashes": printed_document_hashes,
                         "print_status": "partial_incomplete",
+                        **acknowledgment,
                         "blank_separator_printed": cumulative_receipt.blank_separator_printed,
                         "manual_verification_summary": dict(batch.manual_verification_summary),
                         "print_execution_receipt": to_jsonable(cumulative_receipt),
@@ -182,6 +200,18 @@ def execute_print_batches(
                 )
                 return uncertain_report, _block_print_mail_moves(mail_outcomes), discrepancies
 
+            # Validate the provider count before merging, which recomputes that count.
+            submitted = to_jsonable(execution_receipt)
+            if not valid_acrobat_submission(submitted, resumable_batch.document_paths, separator=separator):
+                blocked = replace(printing_report, print_phase_status=PrintPhaseStatus.HARD_BLOCKED)
+                _persist_run_report(run_report_persistor, blocked)
+                issue = _build_print_discrepancy(
+                    run_report=run_report, code="print_group_runtime_error",
+                    message="Acrobat submission evidence conflicts with the plan. Verify manually before retrying.",
+                    details={"print_group_id": batch.print_group_id, "receipt": submitted},
+                    mail_id=batch.mail_id,
+                )
+                return blocked, _block_print_mail_moves(mail_outcomes), [issue]
             cumulative_receipt = _merge_group_receipts(
                 prior_partial_payload=prior_partial_payload,
                 new_receipt=execution_receipt,
@@ -196,6 +226,7 @@ def execute_print_batches(
                     "document_path_hashes": list(batch.document_path_hashes),
                     "printed_document_path_hashes": list(batch.document_path_hashes),
                     "print_status": "completed",
+                    **acknowledgment,
                     "blank_separator_printed": cumulative_receipt.blank_separator_printed,
                     "manual_verification_summary": dict(batch.manual_verification_summary),
                     "print_execution_receipt": to_jsonable(cumulative_receipt),

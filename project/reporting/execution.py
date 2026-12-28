@@ -11,10 +11,10 @@ from typing import Any
 
 from project.exceptions import ArtifactError
 from project.storage.artifacts import RunArtifactPaths, atomic_write_text, write_json
-from project.utils.hashing import canonical_json_hash, sha256_file
+from project.utils.hashing import canonical_json_hash, sha256_file, sha256_hex_text
 from project.utils.ids import build_mail_move_operation_id, build_print_completion_marker_id, build_print_group_id
 from project.utils.time import utc_timestamp, validate_timezone
-from project.workflows.recovery_history import confirmed_move_receipt, has_print_receipt
+from project.workflows.recovery_history import confirmed_move_receipt, has_print_receipt, valid_acrobat_submission
 from project.workflows.write_evidence import BINDING, verify_binding
 
 ERRORS = (ArtifactError, OSError, ValueError, KeyError, TypeError, AttributeError)
@@ -116,6 +116,13 @@ def _printing(paths, meta, units, applicable):
                 or printed != hashes[:len(printed)]):
             valid = False
         elif marker.get("print_status") == "completed" and printed == hashes:
+            documents = group.get("document_paths")
+            if receipt["adapter_name"].strip().lower() == "acrobat" and (
+                not valid_acrobat_submission(receipt, documents, separator=index < len(groups) - 1, marker=marker)
+                or hashes != [sha256_hex_text(p) for p in documents]
+            ):
+                valid = False
+                continue
             adapters.add(receipt["adapter_name"])
             submitted += 1
         elif marker.get("print_status") == "partial_incomplete":
