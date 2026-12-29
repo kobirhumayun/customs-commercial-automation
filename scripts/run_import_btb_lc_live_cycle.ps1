@@ -1,7 +1,7 @@
 param(
     [ValidateSet("current_full", "file_picker")]
     [string]$LauncherPath = "current_full",
-    [string]$Config = "",
+    [ValidateNotNullOrEmpty()][string]$Config,
     [string]$ImportDocumentRoot = "",
     [string]$OutputDirectory = "",
     [string]$LauncherLogRoot = "",
@@ -238,6 +238,7 @@ New-Item -ItemType File -Path $script:LauncherLogPath | Out-Null
 
 Write-LauncherLine "Workflow: import_btb_lc" "Cyan"
 Write-LauncherLine "Launcher path: $LauncherPath" "Cyan"
+Write-LauncherLine "Config source: $($paths.config_source)" "Cyan"
 Write-LauncherLine "Config: $Config" "Cyan"
 Write-LauncherLine "State timezone: $configStateTimezone" "Cyan"
 Write-LauncherLine "Import document root: $ImportDocumentRoot" "Cyan"

@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -30,6 +31,11 @@ class LauncherTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="launcher paths ")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        self.checkout = self.root / "checkout"
+        for folder in ("scripts", "project"):
+            shutil.copytree(ROOT / folder, self.checkout / folder, ignore=shutil.ignore_patterns("__pycache__"))
+        self.pointer = self.checkout / ".env"
+        self.enterContext(patch("project.launcher.POINTER", self.pointer))
         self.dev = self.config("development")
         self.deploy = self.config("deployment sample")
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("CCA_")}
@@ -46,9 +52,9 @@ class LauncherTests(unittest.TestCase):
         return config
 
     def preview(self, name, *args, success=True):
-        wrapper = ROOT / "scripts" / f"run_{name}.cmd"
+        wrapper = self.checkout / "scripts" / f"run_{name}.cmd"
         before = set(self.root.rglob("*"))
-        result = subprocess.run(["cmd.exe", "/d", "/c", str(wrapper), "-PreviewCommand", *args],
+        result = subprocess.run(["cmd.exe", "/d", "/c", "call", str(wrapper), "-PreviewCommand", *args],
                                 cwd=self.root, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=40)
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         self.assertEqual(before, set(self.root.rglob("*")))
@@ -59,7 +65,9 @@ class LauncherTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows CMD shortcuts")
     def test_all_shortcuts(self):
-        os.environ["CCA_CONFIG"] = str(self.dev)
+        self.pointer.write_text(f"CCA_CONFIG={self.dev}", encoding="utf-8")
+        os.environ.update(CCA_CONFIG=str(self.dev), CCA_MASTER_WORKBOOK_ROOT="relative",
+                          CCA_IMPORT_DOCUMENT_ROOT="relative", CCA_RUN_ARTIFACT_ROOT="relative")
         for name, launcher in [
             ("export_lc_sc_live_cycle", None), ("ud_ip_exp_live_cycle", None),
             ("bb_dashboard_verification_live_cycle", None),
@@ -67,6 +75,7 @@ class LauncherTests(unittest.TestCase):
         ]:
             with self.subTest(name=name):
                 data = self.preview(name, "-Config", str(self.deploy))
+                self.assertEqual(data["config_source"], "Explicit -Config")
                 base = self.deploy.parent
                 self.assertNotIn("development", json.dumps(data))
                 self.assertEqual(Path(data["config"]), self.deploy)
@@ -87,10 +96,15 @@ class LauncherTests(unittest.TestCase):
         self.preview("export_lc_sc_live_cycle", success=False)
         os.environ.update(CCA_CONFIG=str(self.dev), CCA_REPORT_ROOT=str(self.root / "other reports"),
                           CCA_DOCUMENT_ROOT=str(self.root / "env docs"), CCA_BACKUP_ROOT=str(self.root / "archive"))
+        (self.root / ".env").write_text(f"CCA_CONFIG={self.deploy}", encoding="utf-8")
+        self.preview("ud_ip_exp_live_cycle", success=False)
+        self.pointer.write_text(f"CCA_CONFIG={self.deploy}", encoding="utf-8-sig")
         data = self.preview("ud_ip_exp_live_cycle")
-        self.assertEqual(Path(data["document_root"]), self.root / "env docs")
-        self.assertEqual(Path(data["backup_root"]), self.root / "archive")
-        self.assertEqual(Path(data["launcher_log_root"]), self.root / "other reports/launcher_logs")
+        self.assertEqual(data["config_source"], "Repository .env")
+        self.assertEqual(Path(data["config"]), self.deploy)
+        self.assertEqual(Path(data["document_root"]), self.deploy.parent / "documents")
+        self.assertEqual(Path(data["backup_root"]), self.deploy.parent / "backups")
+        self.assertEqual(Path(data["launcher_log_root"]), self.deploy.parent / "reports/launcher_logs")
         data = self.preview("export_lc_sc_live_cycle", "-DocumentRootBase", str(self.root / "override"))
         self.assertEqual(Path(data["document_root"]), self.root / "override")
         data = self.preview("import_btb_lc_file_picker_live", "-ImportDocumentRoot", str(self.root / "picked"),
@@ -99,21 +113,72 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(Path(data[key]), self.root / leaf)
         self.preview("import_btb_lc_current_live", "-Config", str(self.root / "missing"), success=False)
 
-    def test_missing_and_ambiguous_roots(self):
-        for env in (dict(CCA_RUN_ARTIFACT_ROOT=str(self.dev.parent / "backups")),
-                    dict(CCA_DOCUMENT_ROOT=""), dict(CCA_REPORT_ROOT="relative"),
-                    dict(CCA_MASTER_WORKBOOK_PATH_TEMPLATE=str(self.root / "missing.xlsx"))):
-            with self.subTest(env=env), patch.dict(os.environ, env), self.assertRaises(ConfigError):
-                resolve_launch("export_lc_sc", config=self.dev)
-        self.assertFalse((self.dev.parent / "reports").exists())
-        with patch.dict(os.environ, CCA_IMPORT_DOCUMENT_ROOT=""):
+    def test_pointer_contract(self):
+        os.environ["CCA_CONFIG"] = str(self.dev)
+        with self.assertRaises(ConfigError):
+            resolve_launch("export_lc_sc")
+        for content in ("", "# comment", "CCA_CONFIG=", "CCA_CONFIG=relative.toml", f"CCA_CONFIG={self.root}",
+                        f"CCA_CONFIG={self.dev}\nCCA_CONFIG={self.deploy}", f"CCA_CONFIG={self.dev}\nOTHER=value"):
+            self.pointer.write_text(content, encoding="utf-8")
+            with self.subTest(content=content), self.assertRaises(ConfigError):
+                resolve_launch("export_lc_sc")
+        self.assertEqual(resolve_launch("export_lc_sc", config=self.deploy)["config"], self.deploy)
+        self.pointer.write_text(f"# local\nCCA_CONFIG={self.dev}", encoding="utf-8")
+        for invalid in ("", "relative.toml", self.root / "missing"):
             with self.assertRaises(ConfigError):
-                resolve_launch("import_btb_lc", config=self.dev, launcher="file_picker")
-        with patch.dict(os.environ, CCA_DOCUMENT_ROOT=""):
-            self.assertIsNone(resolve_launch("bb_dashboard_verification", config=self.dev)["document_root"])
+                resolve_launch("export_lc_sc", config=invalid)
+
+    @unittest.skipUnless(os.name == "nt", "Windows configuration check")
+    def test_check_all(self):
+        def check(*args):
+            before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+            result = subprocess.run(["cmd.exe", "/d", "/c", "call", str(self.checkout / "scripts/check_config.cmd"),
+                                     *args], cwd=self.root, capture_output=True, text=True, timeout=40)
+            self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+            for secret in ("hidden-test-string", "src-folder", "dst-folder", "erp.local"):
+                self.assertNotIn(secret, result.stdout + result.stderr)
+            return result
+
+        os.environ.update(CCA_CONFIG=str(self.deploy), CCA_REPORT_ROOT="relative")
+        self.assertNotEqual(check().returncode, 0)
+        self.pointer.write_text(f"CCA_CONFIG={self.dev}", encoding="utf-8")
+        result = check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("5/5 PASSED", result.stdout)
+        self.assertIn(str(self.dev), result.stdout)
+        self.assertIn(str(self.dev.parent / "workbooks/book #1.xlsx"), result.stdout)
+        self.change_setting("import_destination_success_entry_id", "")
+        result = check()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("current_full FAIL", result.stdout)
+        self.assertIn("4/5 PASSED", result.stdout)
+        self.assertEqual(check("-Config", str(self.deploy)).returncode, 0)
+
+    def change_setting(self, key, value):
+        original = self.dev.read_text(encoding="utf-8")
+        updated = re.sub(rf'(?m)^{key} = .*$', f'{key} = "{value}"', original)
+        self.assertNotEqual(original, updated)
+        self.dev.write_text(updated, encoding="utf-8")
+        return original
+
+    def test_missing_and_ambiguous_roots(self):
+        for key, value in (("run_artifact_root", (self.dev.parent / "backups").as_posix()),
+                           ("document_root", ""), ("report_root", "relative"),
+                           ("master_workbook_path_template", (self.root / "missing.xlsx").as_posix())):
+            original = self.change_setting(key, value)
+            with self.subTest(key=key), self.assertRaises(ConfigError):
+                resolve_launch("export_lc_sc", config=self.dev)
+            self.dev.write_text(original, encoding="utf-8")
+        self.assertFalse((self.dev.parent / "reports").exists())
+        self.change_setting("import_document_root", "")
+        with self.assertRaises(ConfigError):
+            resolve_launch("import_btb_lc", config=self.dev, launcher="file_picker")
+        self.change_setting("document_root", "")
+        self.assertIsNone(resolve_launch("bb_dashboard_verification", config=self.dev)["document_root"])
 
     def test_direct_missing_document_root_stops_before_snapshot(self):
-        with patch.dict(os.environ, CCA_DOCUMENT_ROOT=""), patch("project.cli._load_snapshot_if_supplied") as snapshot:
+        self.change_setting("document_root", "")
+        with patch.dict(os.environ, CCA_DOCUMENT_ROOT=str(self.root)), patch("project.cli._load_snapshot_if_supplied") as snapshot:
             errors = io.StringIO()
             with redirect_stderr(errors):
                 code = main(["validate-run", "export_lc_sc", "--config", str(self.dev),
@@ -180,7 +245,7 @@ class IndexTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="index # ") as folder:
             root = Path(folder)
             config = load_workflow_config(get_workflow_descriptor(baseline.EXPORT), _config_path(root),
-                                          environment={}, reporting=True)
+                                          reporting=True)
             for name in ["one", "two"]:
                 run = root / "runs/export_lc_sc" / name
                 run.mkdir(parents=True)

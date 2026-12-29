@@ -11,7 +11,8 @@ function Get-LauncherPaths {
     $arguments = @("run", $mode, "python", "-B", "-m", "project.launcher", $Workflow)
     if (-not $Preview) { $arguments += "--check-workbook" }
     if ($Launcher) { $arguments += @("--launcher", $Launcher) }
-    foreach ($pair in @{config=$Config; document=$Document; log=$Log; output=$OutputDirectory}.GetEnumerator()) {
+    if ($Config) { $arguments += @("--config", $Config) }
+    foreach ($pair in @{document=$Document; log=$Log; output=$OutputDirectory}.GetEnumerator()) {
         if ($pair.Value) {
             $absolute = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($pair.Value)
             $arguments += @("--$($pair.Key)", $absolute)

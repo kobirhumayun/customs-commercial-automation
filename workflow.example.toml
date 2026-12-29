@@ -1,7 +1,7 @@
 # Ready-to-fill local config template shared across current and future workflows.
 # Copy this file outside git-tracked paths or rename it locally before use.
 # Do not commit real credentials, real profile secrets, or protected EntryIDs.
-# Select this environment with -Config or CCA_CONFIG. Replace every example path.
+# Select this environment with -Config or the repository .env pointer. Replace every example path.
 # Preview the shortcut with -PreviewCommand before the first live run.
 
 state_timezone = "Asia/Dhaka"
@@ -59,8 +59,8 @@ erp_report_table_selector = "table"
 import_erp_base_url = "https://btlerp.badshatex.com"
 import_erp_login_url = "https://btlerp.badshatex.com"
 import_erp_pi_register_relative_url = "/RptExportPInLC/PIRegisterCustomsPDL"
-# Keep real credentials outside git, preferably in environment variables:
-# CCA_IMPORT_ERP_USERNAME and CCA_IMPORT_ERP_PASSWORD.
+# Keep real credentials in the access-restricted external TOML outside Git.
+# Inherited CCA_* variables are ignored.
 # import_erp_username = "REPLACE_WITH_USERNAME"
 # import_erp_password = "REPLACE_WITH_PASSWORD"
 import_erp_username_selector = "#UserID"

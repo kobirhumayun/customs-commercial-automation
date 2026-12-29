@@ -688,12 +688,13 @@ To keep CLI behavior deterministic across operator machines, all workflows must 
 
 ### Configuration sources and precedence
 
-The five Windows launchers select one TOML file using explicit `-Config`, then `CCA_CONFIG`. No implicit drive or repository file is selected. The same read-only Python resolver serves preview and live startup. It exposes only workflow, launcher, time zone and selected paths. Use the [operator guide](workflows.md#selecting-a-launcher-environment) for shortcut migration. Report indexes are derived navigation and have no role in state, retention or recovery decisions.
-Configuration values are resolved in this order (highest to lowest):
-1. CLI arguments
-2. Environment variables
-3. Local configuration file
-4. In-code defaults (allowed only for non-sensitive optional settings)
+The five Windows launchers use an explicit `-Config` or the single `CCA_CONFIG` assignment in the checkout root's ignored `.env`. Resolve the pointer relative to the launcher package location, never the working directory. Require an existing absolute TOML path. Invalid selections stop startup without fallback. Preview, live startup and the five-way configuration check share the read-only resolver. They expose the selection source, workflow, launcher, time zone and paths only. See the [operator guide](workflows.md#selecting-a-launcher-environment). Report indexes are derived navigation and have no role in state, retention or recovery decisions.
+
+All workflow loaders ignore inherited `CCA_*` variables. Direct CLI commands retain their explicit config contracts, including offline File Picker. Settings in descending priority are
+
+1. Explicit command options and supported overrides
+2. Selected TOML
+3. In-code defaults for non-sensitive optional settings
 
 If a required value is missing after resolution, startup must hard-fail before run snapshot and before any side effects.
 
@@ -740,7 +741,7 @@ For `bb_dashboard_verification`, live dashboard session establishment also uses 
 ### Secrets handling (Windows-first)
 - Credentials must not be hard-coded in source files.
 - Credentials must not be committed in local config files tracked by git.
-- Preferred phase-1 secret source is environment variables or OS-protected credential storage configured by deployment scripts.
+- Restrict access to the external TOML if it contains credentials. Keep secrets out of Git, pointer files and preview output.
 - Report payloads and logs must never include raw credential values.
 
 ### Startup validation contract

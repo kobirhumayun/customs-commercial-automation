@@ -22,7 +22,7 @@ class ReleaseStops(unittest.TestCase):
         case = launchers.LauncherTests()
         self.addCleanup(case.doCleanups)
         case.setUp()
-        os.environ["CCA_CONFIG"] = str(case.dev)
+        case.pointer.write_text(f"CCA_CONFIG={case.dev}", encoding="utf-8")
         # Duplicate settings are ambiguous. Never echo the malformed line or use the fallback.
         with case.deploy.open("a", encoding="utf-8") as stream:
             stream.write('erp_password = "hidden-test-string"\n')
