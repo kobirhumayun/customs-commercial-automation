@@ -7,7 +7,6 @@ from contextlib import redirect_stderr
 from unittest.mock import Mock, patch
 
 from project import cli
-from project.exceptions import ArtifactError
 from project.workflows.recovery_history import recovery_reason
 from project.workflows.write_guard import assess_history
 from tests import test_phase6a as baseline, test_phase6b as durable, test_phase6c as imports
@@ -21,7 +20,7 @@ class WriteProtectionTests(unittest.TestCase):
         case.setUp()
         return case
 
-    def test_conflicting_preflight_blocks_both_claimed_workbooks_only(self):
+    def test_manual_scan_flags_both_claimed_workbooks_only(self):
         case = self.fixture()
         case.session.save.side_effect = OSError("Interrupted save")
         case.invoke()
@@ -59,7 +58,7 @@ class WriteProtectionTests(unittest.TestCase):
         self.assertEqual(case.assess().outcome, "safe_reapply_staged_writes")
         self.assertEqual(recovery_reason(case.run_dir), "uncertain_not_committed")
 
-    def test_both_import_paths_respect_a_conflicting_shared_binding(self):
+    def test_both_import_paths_preserve_conflicting_history_without_blocking_writes(self):
         case = self.fixture(imports.ImportPersistenceTests)
         prior = case.root / "runs/ud_ip_exp/old"
         prior.mkdir(parents=True)
@@ -72,11 +71,13 @@ class WriteProtectionTests(unittest.TestCase):
         before = snapshot(prior)
         for launch in (case.current, case.picker):
             case.common["run_id"] = launch.__name__
-            with self.assertRaisesRegex(ArtifactError, "Conflicting workbook identities"):
-                launch()
+            launch()
+            fresh = case.state.parent / launch.__name__
+            self.assertEqual(imports.read(fresh / "run_metadata.json")["write_phase_status"], "committed")
         self.assertEqual(snapshot(prior), before)
-        case.session.save.assert_not_called()
-        case.transport.move_mail.assert_not_called()
+        self.assertIn("Conflicting workbook identities", recovery_reason(prior))
+        self.assertEqual(case.session.save.call_count, 2)
+        case.transport.move_mail.assert_called_once()
 
     def test_lazy_erp_lookup_records_no_write_and_keeps_evidence(self):
         case = self.fixture()
@@ -124,9 +125,15 @@ class WriteProtectionTests(unittest.TestCase):
             with self.assertRaises(durable.Interrupted):
                 case.invoke()
         self.assertIsNotNone(recovery_reason(case.run_dir))
-        with patch("project.workflows.bootstrap.build_run_id", return_value="retry"):
-            self.assertEqual(case.invoke(), 1)
         case.provider.open_write_session.assert_not_called()
+        before = snapshot(case.run_dir)
+        with patch("project.workflows.bootstrap.build_run_id", return_value="retry"):
+            self.assertEqual(case.invoke(), 0)
+        case.provider.open_write_session.assert_called_once()
+        case.session.save.assert_called_once()
+        self.assertEqual(snapshot(case.run_dir), before)
+        self.assertIsNotNone(recovery_reason(case.run_dir))
+        self.assertEqual(durable.read(case.run_dir.parent / "retry/run_metadata.json")["write_phase_status"], "committed")
 
     def test_changed_plan_is_not_discarded_on_erp_failure(self):
         case = self.fixture()

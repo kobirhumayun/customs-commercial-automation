@@ -156,7 +156,7 @@ from project.workflows.workflow_summary import build_workflow_summary
 from project.workflows.workflow_handoff_export import build_workflow_handoff_export
 from project.workflows.recovery_history import require_downstream_commit
 from project.workflows.write_evidence import LiveWriteEvidence
-from project.workflows.write_guard import assess_history, check_before_write, workbook_lock
+from project.workflows.write_guard import assess_history, workbook_lock
 from project.workflows.write_execution import execute_live_write_batch
 from project.workflows.registry import WORKFLOW_REGISTRY, WorkflowDescriptor
 from project.workflows.validation import validate_run_snapshot
@@ -1497,7 +1497,7 @@ def _build_parser() -> argparse.ArgumentParser:
     recovery_target = recover_run_parser.add_mutually_exclusive_group(required=True)
     recovery_target.add_argument("--run-id", help="Prior run id to assess for recovery.")
     recovery_target.add_argument("--scan-history", action="store_true",
-                                 help="Compare unresolved runs across all workflows for the configured workbook.")
+                                 help="Report unresolved history for this workbook. Findings do not gate fresh writes.")
     recover_run_parser.add_argument(
         "--workbook-json",
         type=Path,
@@ -1849,7 +1849,7 @@ def _add_common_workflow_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--recovery-run-id",
-        help="Optional prior run id to assess before applying live writes.",
+        help="Assess a prior run with --live-workbook. Cannot be combined with --apply-live-writes.",
     )
     parser.add_argument(
         "--set",
@@ -2083,20 +2083,14 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
             evidence = LiveWriteEvidence(initialized.artifact_paths, workbook_path, validation_result)
             try:
                 evidence.prepare()
-                if validation_result.staged_write_plan:
-                    if workbook_path.resolve() != locked_path.resolve():
-                        raise ArtifactError(f"Workbook path changed during validation: {workbook_path}")
-                    check_before_write(paths=initialized.artifact_paths, workbook=workbook_path,
-                                       snapshot=workbook_snapshot, config_path=args.config)
+                if validation_result.staged_write_plan and workbook_path.resolve() != locked_path.resolve():
+                    raise ArtifactError(f"Workbook path changed during validation: {workbook_path}")
                 validation_result = execute_live_write_batch(
                     validation_result=validation_result,
                     workbook_path=workbook_path,
                     operator_context=initialized.run_report.operator_context,
                     run_report_persistor=evidence.record_phase,
                     target_probe_persistor=evidence.record_probes,
-                    before_apply=lambda live: check_before_write(
-                        paths=initialized.artifact_paths, workbook=workbook_path, snapshot=live,
-                        config_path=args.config, repeat=True),
                 )
                 evidence.finish(validation_result)
             except ArtifactError as exc:
@@ -2105,15 +2099,9 @@ def _handle_validate_run(args: argparse.Namespace) -> int:
                 publish_index(config, initialized.artifact_paths.run_root.name)
                 raise
         elif args.apply_live_writes:
-            if validation_result.staged_write_plan:
-                check_before_write(paths=initialized.artifact_paths, workbook=locked_path,
-                                   snapshot=workbook_snapshot, config_path=args.config)
             validation_result = execute_live_write_batch(
                 validation_result=validation_result,
                 workbook_path=locked_path,
-                before_apply=lambda live: check_before_write(
-                    paths=initialized.artifact_paths, workbook=locked_path, snapshot=live,
-                    config_path=args.config, repeat=True),
                 operator_context=initialized.run_report.operator_context,
                 run_report_persistor=lambda report: write_run_metadata(
                     initialized.artifact_paths, to_jsonable(report)
@@ -2230,8 +2218,11 @@ def _handle_recover_run(args: argparse.Namespace) -> int:
             findings = assess_history(runs=config.run_artifact_root, backups=config.backup_root,
                                       workbook=_resolve_live_workbook_path(config), snapshot=workbook_snapshot,
                                       config_path=args.config)
-            print(pretty_json_dumps({"findings": findings, "blocks_write": any(
-                item["blocks_write"] for item in findings)}), end="")
+            print(pretty_json_dumps({
+                "findings": findings,
+                "automatic_write_blocking": False,
+                "blocks_write": any(item["blocks_write"] for item in findings),
+            }), end="")
             return 0
         recovery_result = assess_recovery(
             workflow_id=descriptor.workflow_id,

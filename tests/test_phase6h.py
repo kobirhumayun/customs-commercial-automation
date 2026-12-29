@@ -59,10 +59,11 @@ class ReleaseStops(unittest.TestCase):
                 else:
                     self.assertFalse(data["completion"]["is_terminal"])
                 self.assertEqual(before, snapshot(case.root))
-        with patch("project.workflows.bootstrap.build_run_id", return_value="blocked-attempt"):
-            self.assertEqual(case.invoke(), 1)
-        self.assertEqual(case.provider.open_write_session.call_count, 1)
-        case.session.save.assert_called_once()
+        case.session.save.side_effect = None
+        with patch("project.workflows.bootstrap.build_run_id", return_value="independent-attempt"):
+            self.assertEqual(case.invoke(), 0)
+        self.assertEqual(case.provider.open_write_session.call_count, 2)
+        self.assertEqual(case.session.save.call_count, 2)
         after = snapshot(case.root)
         self.assertTrue(all(key in after and after[key] == value for key, value in before.items()))
-        self.assertTrue((case.run_dir.parent / "blocked-attempt" / "recovery_assessment.json").is_file())
+        self.assertFalse((case.run_dir.parent / "independent-attempt" / "recovery_assessment.json").is_file())

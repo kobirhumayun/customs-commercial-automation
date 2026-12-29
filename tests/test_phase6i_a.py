@@ -50,8 +50,8 @@ class ReviewRegressions(unittest.TestCase):
         blocked = [f["run_id"] for f in findings if f["blocks_write"]]
         self.assertEqual(
             (blocked, code, case.provider.open_write_session.call_count, case.session.save.call_count),
-            ([case.run_id], 1, 1, 1),
-            "Conflicting workbook evidence must block the original workbook before a second session",
+            ([case.run_id], 0, 2, 2),
+            "Conflicting identities remain visible to manual inspection without stopping independent writes",
         )
 
     def test_c02_new_duplicate_only_run_cannot_retry_uncertain_import_delivery(self):

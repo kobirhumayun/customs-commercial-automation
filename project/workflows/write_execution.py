@@ -23,7 +23,6 @@ from project.models import (
 from project.utils.hashing import canonical_json_hash, sha256_file
 from project.utils.time import utc_timestamp
 from project.workbook import (
-    WorkbookSnapshot,
     WorkbookMutationSession,
     WorkbookMutationSessionProvider,
     WorkbookTargetPrevalidationResult,
@@ -41,7 +40,6 @@ def execute_live_write_batch(
     session_provider: WorkbookMutationSessionProvider | None = None,
     run_report_persistor: Callable[[RunReport], None] | None = None,
     target_probe_persistor: Callable[[list[WorkbookTargetProbe]], None] | None = None,
-    before_apply: Callable[[WorkbookSnapshot], None] | None = None,
 ) -> ValidationBatchResult:
     if not validation_result.staged_write_plan:
         return validation_result
@@ -133,8 +131,6 @@ def execute_live_write_batch(
             target_prevalidation_summary=prevalidation_result.summary,
         )
         _persist_run_report(run_report_persistor, prevalidated_report)
-        if before_apply:
-            before_apply(live_snapshot)
 
         applying_report = replace(
             prevalidated_report,

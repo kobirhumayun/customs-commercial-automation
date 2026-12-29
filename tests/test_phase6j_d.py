@@ -52,16 +52,17 @@ class PickerPdfFailureTests(unittest.TestCase):
         self.assertIsNone(recovery_reason(case.state))
         self.assertIn("no readable pages", (case.state / "discrepancies.jsonl").read_text(encoding="utf-8"))
 
-    def test_interruption_during_extraction_still_blocks_retry(self):
+    def test_extraction_interruption_remains_visible_after_independent_retry(self):
         case = self.case
         with patch.object(imports.importer, "extract_import_btb_lc_pdf", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 case.picker()
         self.assertIsNotNone(recovery_reason(case.state))
         case.common.update(run_id="retry")
-        with self.assertRaisesRegex(ArtifactError, "unresolved history"):
-            case.picker()
-        case.session.save.assert_not_called()
+        case.picker()
+        case.session.save.assert_called_once()
+        self.assertIsNotNone(recovery_reason(case.state))
+        self.assertEqual(imports.read(case.state.parent / "retry/run_metadata.json")["write_phase_status"], "committed")
 
     def test_conflicting_probe_evidence_cannot_be_cleared_by_pdf_error(self):
         case = self.case
