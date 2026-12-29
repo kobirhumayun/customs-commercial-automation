@@ -297,7 +297,7 @@ class WorkflowBaseline(unittest.TestCase):
         workbook = self.root / "master.xlsx"
         workbook.write_bytes(b"synthetic")
         common = dict(output_directory=out, workbook_snapshot=snapshot, run_id="fixture",
-                      import_document_root=documents, workbook_path=workbook, apply_live_writes=True,
+                      import_amount_currency="USD", import_document_root=documents, workbook_path=workbook, apply_live_writes=True,
                       mutation_session_provider=btb._FakeImportWorkbookMutationProvider(session),
                       pi_register_provider=btb._StaticPIRegisterProvider())
         if picker:

@@ -139,7 +139,10 @@ Check the displayed source, yearly workbook, state, backup, document and report 
 .\scripts\run_import_btb_lc_file_picker_live.cmd -PreviewCommand
 ```
 
-Direct Python CLI commands keep their existing `--config` requirements. Replace the path placeholders below with the verified TOML path.
+Both Import BTB LC previews and `check_config.cmd` display the normalized `import_amount_currency`. Confirm that the code represents both workbook amount columns. A valid three-letter code alone cannot establish the workbook's actual currency.
+
+Current Full, File Picker live writes and live ERP lookup require `--config` with this setting. For offline File Picker allocation without TOML, supply `--import-amount-currency USD` (use the fixture currency). Extraction alone needs no workbook currency.
+ Replace the path placeholders below with the verified TOML path.
 
 See [launcher settings and CLI options](docs/workflows.md#selecting-a-launcher-environment) and [report lookup](docs/storage-layout.md#operator-indexes). Configured runs publish `<report_root>/<workflow_id>/[<launcher_path>/]<run_id>/index.html`. Only Import uses the launcher subdirectory. If publication fails, use the original reports and check the run status before taking any further action.
 

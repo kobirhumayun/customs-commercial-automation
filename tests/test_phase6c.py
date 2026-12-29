@@ -42,7 +42,7 @@ class ImportPersistenceTests(unittest.TestCase):
         self.transport = Mock(wraps=SimulatedMailMoveProvider())
         self.common = dict(
             output_directory=self.root / "out", workbook_snapshot=self.snapshot, run_id="test",
-            import_document_root=self.documents, workbook_path=self.book, apply_live_writes=True,
+            import_amount_currency="USD", import_document_root=self.documents, workbook_path=self.book, apply_live_writes=True,
             mutation_session_provider=btb._FakeImportWorkbookMutationProvider(self.session),
             pi_register_provider=btb._StaticPIRegisterProvider(),
             run_artifact_root=self.root / "runs", backup_root=self.root / "backups",
@@ -117,6 +117,26 @@ class ImportPersistenceTests(unittest.TestCase):
     def test_picker_cli_uses_configured_roots(self):
         self.run_cli("run-import-btb-lc-file-picker", "--config", str(btb._config_path(self.root)),
                      "--input", str(self.pdf))
+
+    def assert_currency_blocked(self):
+        self.assertEqual(read(self.state / "staged_write_plan.json"), [])
+        self.assertEqual(read(self.state / "mail_outcomes.jsonl")["final_decision"], "hard_block")
+        self.assertIn("import_currency_missing_or_mismatch",
+                      (self.state / "discrepancies.jsonl").read_text(encoding="utf-8"))
+        self.assertFalse(self.session.write_calls)
+        self.session.save.assert_not_called()
+        self.transport.move_mail.assert_not_called()
+
+    def test_current_currency_mismatch_preserves_pdf_without_write_or_move(self):
+        self.common["import_amount_currency"] = "EUR"
+        self.current()
+        self.assert_currency_blocked()
+        self.assertEqual((self.documents / "2026" / self.pdf.name).read_bytes(), self.pdf.read_bytes())
+
+    def test_picker_currency_mismatch_blocks_write(self):
+        self.common["import_amount_currency"] = "EUR"
+        self.picker()
+        self.assert_currency_blocked()
 
     def test_pi_mismatch_keeps_empty_plan_without_writes(self):
         self.common["pi_register_provider"] = btb._StaticPIRegisterProvider(total_amount="1")
