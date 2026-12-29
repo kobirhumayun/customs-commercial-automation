@@ -297,7 +297,7 @@ Find each new [report index](storage-layout.md#operator-indexes) by workflow, Im
 
 ### Handled ERP acquisition failures before planning
 
-For Export, UD and BB live writes, a handled ERP provider setup or read failure can close a reservation as `hard_blocked_no_write` only within the original process, before mutation. Check the original metadata, workbook identity, preparing binding, empty plan, empty probes and empty commit marker. Persist the diagnostic before the no-write status. Keep the backup and original reservation for inspection. A later run must still pass the full history gate. Never infer a clean stop from an abandoned preparing binding or a process interruption.
+For Export, UD and BB live writes, a handled ERP provider setup or read failure can close a reservation as `hard_blocked_no_write` only within the original process, before mutation. Check the original metadata, workbook identity, preparing binding, empty plan, empty probes and empty commit marker. Persist the diagnostic before the no-write status. Keep the backup and original reservation for inspection. A fresh run is assessed independently. Never infer a clean stop from an abandoned preparing binding or a process interruption.
 
 ### Phase 6F execution reporting
 
@@ -307,13 +307,15 @@ The run-local `execution_summary.json` and `execution_summary.html` are derived 
 
 For a read-only comparison use `uv run customs-automation recover-run export_lc_sc --config config.toml --live-workbook --scan-history` with the applicable workflow and configuration. For a single assessment replace `--scan-history` with `--run-id RUN_ID` and select that run's workflow. A manifest supplied via `--workbook-json` replaces `--live-workbook` for fixture comparisons. Both commands only report findings. Supplying `--recovery-run-id` during validation cannot authorize a fresh live write.
 
-All four workflow owners participate in the same write gate. Any unresolved run tied to the same workbook blocks a fresh write, even when manual assessment recommends resuming or reapplying the original plan. Report legacy candidates without demonstrable workbook identity as warnings. Do not guess ownership. Check again inside an exclusive OS lock before mutation. The lock file can remain after exit. Only a held lock indicates contention and the OS releases it on process termination. The lock coordinates participating writers and does not replace Excel prevalidation.
+Fresh writes through the five Windows launchers and direct CLI commands do not enumerate prior runs for workbook admission. This applies across and within workflows, including `applying`, `uncertain_not_committed`, incomplete delivery and malformed legacy evidence. There is no automatic history warning or new `recovery_assessment.json` at this boundary. Existing assessments remain readable. Workbook locking, startup checks, backup, current plan validation, live cell prevalidation, post-write verification and commit evidence still apply. Keep the workbook closed during execution.
 
-Phase 6D compares prior runs read-only before a new write. Inspect every workflow directory under the selected run root, without a date window or listing limit. Match the resolved workbook path (including Windows case and existing file aliases), never the workbook bytes, basename or workflow year alone. Compare all absolute paths from workbook identity, write plan binding and session preflight. Conflicting workbook claims block each implicated workbook until reconciled. Unrelated workbooks remain outside the conflict. An unbound history cannot establish workbook identity from a backup hash. Separate state roots are independent histories. Keep configured aliases on the same state and backup roots.
+Manual `--scan-history` examines all workflow directories without an age or listing limit. It matches absolute workbook paths and file aliases from identity, binding and session evidence. Conflicting claims appear under each implicated workbook. Unbound legacy records are advisory. The scan returns `automatic_write_blocking=false`. The retained `blocks_write` field describes the historical assessment for compatibility. Fresh writes do not consult it. The scan is read-only. An explicit `--recovery-run-id` assessment remains separate from live application.
+
+After an interruption, a fresh run can change cells needed to reconstruct the earlier save. Inspect the original run before attempting recovery. Do not infer that a new commit resolves the old run. Duplicate-only Import delivery still checks prior writes before moving mail, and delivery receipts remain mandatory where applicable.
 
 Review every matching unresolved run independently, including interrupted prevalidation, a published nonempty plan without a result, unfinished applicable downstream work and contradictory markers. Finished BB writes have no downstream phases. File Picker has neither printing nor transport. A verified empty batch alone does not require workbook recovery. Preserve the original evidence and use `recover-run` for read-only target assessment. A recommendation applies only to that run. It never authorizes a newly allocated batch. A successful newer run does not clear an earlier interruption.
 
-This section defines the mandatory recovery contract when a prior run is uncertain/incomplete and a new write-capable run attempts to start.
+The following rules apply when assessing the original interrupted run.
 
 #### Required artifacts
 Recovery checks require all of the following persisted artifacts from the prior run:
@@ -564,7 +566,7 @@ Because Excel desktop adapters may fail mid-apply, write-capable workflows must 
 ### Workbook lock/contention handling protocol (shared, normative)
 On Windows, all five live launchers check the resolved master workbook before creating launcher logs, running readiness checks or opening the file picker. This applies even with `-SkipReadiness`. Direct CLI commands with `--apply-live-writes` check the selected workbook before Outlook, ERP, workbook acquisition and run reservation. Both Import paths check before duplicate classification. Path previews and read-only recovery inspection remain available.
 
-The check queries the Windows Running Object Table for the file and briefly requests an exclusive read handle. It never starts Excel, saves changes, closes a user's workbook or removes a lock file. A registered document, sharing conflict or failed access check stops launch with a warning and a nonzero exit. Save and close the selected workbook or resolve the access issue before launching again. No run or backup is created for this startup stop. A read-only viewer that neither registers the file nor holds an open handle may be invisible. Keep the workbook closed during execution. The existing writer lock, history checks and Excel preflight still apply after startup.
+The check queries the Windows Running Object Table for the file and briefly requests an exclusive read handle. It never starts Excel, saves changes, closes a user's workbook or removes a lock file. A registered document, sharing conflict or failed access check stops launch with a warning and a nonzero exit. Save and close the selected workbook or resolve the access issue before launching again. No run or backup is created for this startup stop. A read-only viewer that neither registers the file nor holds an open handle may be invisible. Keep the workbook closed during execution. The existing writer lock and Excel preflight still apply after startup.
 
 All write-capable workflows must execute this preflight before `write_phase_status=prevalidating_targets`:
 1. workbook existence + write permission check
@@ -593,7 +595,7 @@ If any check fails, emit discrepancy and stop with no workbook mutation.
 #### Rollback policy
 - No in-memory rollback is trusted as proof of safety.
 - No automatic same-run backup restore is allowed.
-- The only permitted post-failure path is persisted uncertain state + recovery gate evaluation in a subsequent run.
+- Persist uncertainty and stop the affected batch. Use manual recovery to assess that batch.
 - Manual/operator backup restoration remains an out-of-band recovery operation and must be recorded before rerun.
 
 ### Canonical report field set for downstream consumers (shared, normative)
@@ -1293,7 +1295,7 @@ Write-capable workflows must apply the following desktop Excel procedure.
 ### Save failure behavior
 - If save fails after any write attempt, state is `uncertain_not_committed`.
 - No print or mail move is allowed.
-- Next write-capable run must execute recovery decision matrix before any new writes.
+- Use the recovery decision matrix to investigate the failed batch. Fresh writes are independent.
 
 ### Prohibited behavior
 - Multiple concurrent write sessions to the same yearly workbook.

@@ -190,15 +190,11 @@ Keep workbook formulas, formatting, types and non-target cells intact. Preserve 
 
 **Exit check.** Exercise both launchers, direct CLI, offline manifests, repeated files, identical basenames, PI mismatch, no allocation, mixed-result mail, duplicate-only mail, missing backup, failed save and interruption before or after each move. Compare expected cells, eligible mail IDs, destination, order and counts. Verify zero print calls on both paths and zero Outlook calls on File Picker. Reconstruct state without the final consolidated report.
 
-### 6D. Assess unresolved runs before new writes
+### 6D. Manual history assessment and workbook contention
 
-1. Extend the existing run index, precheck and recovery assessment to consume 6C evidence. Define a reliable workbook identity across configured aliases, annual changes and workflows sharing one workbook. Identify unresolved candidates independently of listing limits, retention age or the latest successful run. Exclude the new run itself and distinguish concurrent activity from abandoned work.
-2. First run discovery in read-only comparison mode on fixture histories. Compare recommendations against manual `--recovery-run-id` assessment. Document how historical runs lacking evidence, multiple unresolved runs, alternate paths and different workflow owners are handled. Require approval for cross-workflow blocking and legacy scope before enforcement.
-3. After approval, enforce the same check at the write boundary for direct CLI and all launchers. Recheck under the applicable workbook contention protection. Preserve explicit recovery selection and reject unrelated workbook or plan identities. An old plan must never authorize a newly calculated batch.
-4. Apply the documented recovery matrix. Verified committed targets can resume only unfinished applicable actions. Verified pre-write targets can qualify only for the original staged plan under the existing reapply rules. Mixed, unknown, missing or contradictory evidence requires a hard block with specific reasons and paths. Do not start a replay automatically.
-5. Preserve completed print and move markers, partial-print prefix rules and operator acknowledgement. Keep manual recovery available. Report the affected run ID and safe next diagnostic command without executing it.
+The approved policy supersedes automatic history enforcement. Keep cross-workflow history discovery for manual assessment, incident response and retention. Fresh workbook writes skip both historical scans, including the former recheck inside the writer lock. Keep exclusive locking, current-run validation, original-plan recovery rules and duplicate-only delivery checks.
 
-**Exit check.** Simulate clean history, older unresolved runs behind newer successes, changed workbook year, competing launchers, invalid hashes, corrupt JSON, mixed probes, missing receipts, partial printing and abandoned prevalidation. Verify identical decisions through CLI and launcher entry points, zero duplicate downstream actions and no false block for legitimate no-op or inapplicable phases.
+**Exit check.** Exercise all five write paths with interrupted history. Verify independent commits, unchanged earlier artifacts, manual discovery and protection against competing writers and repeated delivery.
 
 ### 6E. Correct completion, inventory and retention reporting
 

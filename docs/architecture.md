@@ -93,7 +93,7 @@ Each manually triggered CLI run should follow one explicit execution contract:
 4. **Batch workbook write** â€” open the yearly master workbook in one controlled write session and apply only the approved write operations for mails that passed validation.
 5. **Batch print planning + print** — rank each mail group by its earliest written workbook row, persist the group order, submit eligible newly saved PDFs in the planned document order and insert exactly one blank page between consecutive groups.
 6. **Post-run mail moves** â€” move only successful mails to their destination Outlook folders after workbook writes and printing complete; blocked mails remain in `working`.
-7. **Rerun recovery gate** â€” if the prior run is marked uncertain/incomplete, perform recovery checks against the backup artifact and recorded staged write plan before any new write attempt is allowed, using the shared **Recovery Decision Matrix** contract defined in `docs/workflows.md` (required artifacts, exact outcomes, idempotency checks, and pseudocode flow).
+7. **Manual recovery** — Fresh workbook writes do not scan prior runs or depend on their status. Use the Recovery Decision Matrix in `docs/workflows.md` for explicit assessment of an interrupted run. Keep its evidence and delivery safeguards intact.
 
 This model is intentionally **run-level staged, but mail-level selective**: one blocked mail must not force unrelated validated mails in the same run to be discarded, yet no single mail may print or move ahead of the controlled workbook-write phase. `import_btb_lc` is the explicit write-selection exception: each validated BTB LC document may contribute its own staged writes even when another BTB LC document in the same mail hard-blocks; the parent mail remains blocked from post-run movement.
 
@@ -164,7 +164,7 @@ If contention is detected, outcome is `hard_block` (no write attempt), with dete
 | workbook locked by another process/user | stop before pre-validation | `hard_block` |
 | workbook opens read-only | stop before pre-validation | `hard_block` |
 | Excel adapter unavailable after retry envelope | stop before pre-validation | `hard_block` |
-| save conflict detected during write phase | set uncertain state | `uncertain_not_committed` + recovery gate |
+| save conflict detected during write phase | set uncertain state | `uncertain_not_committed` + manual recovery |
 
 ### Batch write contract (normative)
 Batch atomicity applies only to mails with approved staged write operations, not to all mails in the run snapshot.
@@ -447,7 +447,7 @@ During early live deployment, the system should treat any failure to satisfy spe
 - Capture before/after row references and batched write operations in reports as compensating controls.
 - If a crash/interruption or partial failure occurs after validation but before or during the batch workbook-write phase, mark run state as uncertain/incomplete and persist that state in run metadata.
 - While run state is uncertain/incomplete, block batch printing and block post-run mail moves.
-- Reruns must start with a recovery check that compares workbook state to the backup and the recorded staged write plan; only after explicit recovery resolution may a new write attempt begin.
+- A fresh batch uses its own snapshot, backup, staged plan, lock, target probes and commit evidence. Even an earlier `applying` or `uncertain_not_committed` checkpoint cannot veto a new write. Starting another run does not resolve or replay the old plan.
 
 ## 8. Document extraction strategy
 Use a layered extraction pipeline:

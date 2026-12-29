@@ -1,4 +1,4 @@
-"""Exercise the automatic checks using the same isolated writers as phases 6B and 6C."""
+"""Exercise manual history assessment and independent fresh writes using the same isolated writers as phases 6B and 6C."""
 
 from contextlib import redirect_stdout, redirect_stderr
 from dataclasses import replace
@@ -8,12 +8,11 @@ import unittest
 from unittest.mock import patch
 
 from project import cli
-from project.exceptions import ArtifactError
 from project.workbook import WorkbookRow
 from project.utils.hashing import sha256_hex_text
 from project.workflows.write_guard import assess_history, workbook_lock
 from project.utils.ids import build_print_group_id, build_print_completion_marker_id
-from tests import test_phase6b as shared
+from tests import test_phase6a as baseline, test_phase6b as shared
 from tests import test_phase6c as imports
 
 
@@ -86,20 +85,43 @@ class HistoryTests(unittest.TestCase):
         self.assertFalse((case.run_dir.parent / "fresh").exists())
         self.assertEqual(case.provider.open_write_session.call_count, 1)
 
-    def test_cli_scan_and_write_gate_agree_without_opening_a_second_session(self):
+    def test_cli_scan_reports_uncertainty_but_fresh_write_skips_history(self):
         self.interrupt()
         case = self.case
         out = io.StringIO()
         with redirect_stdout(out):
             self.assertEqual(cli.main(["recover-run", "export_lc_sc", "--config", str(self.root / "config.toml"),
                                        "--live-workbook", "--scan-history"]), 0)
+        scan = json.loads(out.getvalue())
+        self.assertFalse(scan["automatic_write_blocking"])
+        self.assertTrue(scan["blocks_write"])
+        self.assertEqual(scan["findings"][0]["run_id"], case.run_id)
+        case.session.save.side_effect = None
         with patch("project.workflows.bootstrap.build_run_id", return_value="fresh"):
-            self.assertEqual(case.invoke(), 1)
-        self.assertIn("recover-run", case.error.getvalue())
-        self.assertEqual(case.provider.open_write_session.call_count, 1)
-        evidence = shared.read(case.run_dir.parent / "fresh" / "recovery_assessment.json")
-        self.assertEqual(json.loads(out.getvalue())["findings"], evidence)
-        self.assertEqual(len(self.history()), 1)
+            self.assertEqual(case.invoke(), 0, case.error.getvalue())
+        self.assertEqual(case.provider.open_write_session.call_count, 2)
+        fresh = case.run_dir.parent / "fresh"
+        self.assertEqual(shared.read(fresh / "run_metadata.json")["write_phase_status"], "committed")
+        self.assertFalse((fresh / "recovery_assessment.json").exists())
+        original, = self.history(exclude=fresh)
+        self.assertEqual(original["run_id"], case.run_id)
+
+    def test_fresh_run_preserves_mixed_unresolved_history_without_scanning(self):
+        case = self.case
+        records = {}
+        for state in ("prevalidating_targets", "prevalidated", "applying", "uncertain_not_committed", "corrupt"):
+            path = case.run_dir.parent / state / "run_metadata.json"
+            path.parent.mkdir(parents=True)
+            records[path] = "{" if state == "corrupt" else json.dumps({
+                "write_phase_status": state,
+                "workbook_session_preflight": {"workbook_path": str(case.workbook)},
+            })
+            path.write_text(records[path], encoding="utf-8")
+        with patch("project.workflows.write_guard.unresolved_runs") as scan:
+            self.assertEqual(case.invoke(), 0, case.error.getvalue())
+            scan.assert_not_called()
+        self.assertEqual(shared.read(case.metadata)["write_phase_status"], "committed")
+        self.assertEqual({p: p.read_text(encoding="utf-8") for p in records}, records)
 
     def test_workbook_alias_contends_and_release_allows_next_session(self):
         alias = self.root / "alias.xlsx"
@@ -136,7 +158,7 @@ class HistoryTests(unittest.TestCase):
         (case.backup / "master_workbook_backup.xlsx").write_bytes(b"changed")
         self.assertEqual(self.history()[0]["issues"][0]["code"], "backup_hash_mismatch")
 
-    def test_late_history_detected_after_open_before_first_cell(self):
+    def test_late_applying_history_does_not_interrupt_current_batch(self):
         case = self.case
         def capture():
             prior = self.root / "runs/bb_dashboard_verification/abandoned"
@@ -147,11 +169,11 @@ class HistoryTests(unittest.TestCase):
             return case.snapshot
 
         case.session.capture_snapshot = capture
-        self.assertEqual(case.invoke(), 1)
-        self.assertIn("abandoned", case.error.getvalue())
-        self.assertFalse(case.session.write_calls)
-        case.session.save.assert_not_called()
-        self.assertEqual(shared.read(case.metadata)["write_phase_status"], "hard_blocked_no_write")
+        self.assertEqual(case.invoke(), 0)
+        self.assertTrue(case.session.write_calls)
+        case.session.save.assert_called_once()
+        self.assertEqual(shared.read(case.metadata)["write_phase_status"], "committed")
+        self.assertEqual(self.history(exclude=case.run_dir)[0]["run_id"], "abandoned")
 
     def test_finalized_empty_batch_does_not_require_recovery(self):
         (self.root / "snapshot.json").write_text("[]")
@@ -216,7 +238,7 @@ class ImportHistoryTests(unittest.TestCase):
         self.assertFalse(check["needs_recovery_gate"])
         self.assertFalse(check["contradictions"])
 
-    def test_both_import_paths_stop_on_other_owners_and_leave_no_new_recovery_debt(self):
+    def test_both_import_paths_write_despite_other_owners_applying(self):
         case = self.case
         for owner in ("export_lc_sc", "ud_ip_exp", "bb_dashboard_verification"):
             prior = case.root / "runs" / owner / "old"
@@ -226,18 +248,35 @@ class ImportHistoryTests(unittest.TestCase):
             }))
         for launch in (case.current, case.picker):
             case.common["run_id"] = launch.__name__
-            with self.assertRaisesRegex(ArtifactError, "unresolved history"):
+            with patch("project.workflows.write_guard.unresolved_runs") as scan:
                 launch()
+                scan.assert_not_called()
+            fresh = case.state.parent / launch.__name__
+            self.assertEqual(imports.read(fresh / "run_metadata.json")["write_phase_status"], "committed")
+            self.assertFalse((fresh / "recovery_assessment.json").exists())
         self.assertEqual(len(self.history()), 3)
-        self.assertFalse(case.session.write_calls)
-        case.transport.move_mail.assert_not_called()
+        self.assertEqual(case.session.save.call_count, 2)
+        case.transport.move_mail.assert_called_once()
 
-    def test_unbound_legacy_warns_without_preventing_write(self):
+    def test_unbound_legacy_is_silent_during_fresh_write(self):
         prior = self.case.root / "runs/ud_ip_exp/old"
         prior.mkdir(parents=True)
         (prior / "run_metadata.json").write_text('{"write_phase_status":"uncertain_not_committed"}')
         errors = io.StringIO()
         with redirect_stderr(errors):
             self.case.picker()
-        self.assertIn("Warning: ud_ip_exp/old", errors.getvalue())
+        self.assertNotIn("Warning: ud_ip_exp/old", errors.getvalue())
         self.case.session.save.assert_called_once()
+
+
+class FreshWriterTests(unittest.TestCase):
+    def test_shared_writers_do_not_enumerate_history(self):
+        for workflow in (baseline.EXPORT, baseline.UD, baseline.BB):
+            with self.subTest(workflow=workflow), patch("project.workflows.write_guard.unresolved_runs") as scan:
+                case = baseline.WorkflowBaseline()
+                self.addCleanup(case.doCleanups)
+                case.setUp()
+                run, *_ = case.shared(workflow)
+                scan.assert_not_called()
+                self.assertEqual(shared.read(run / "run_metadata.json")["write_phase_status"], "committed")
+                case.doCleanups()

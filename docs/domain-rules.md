@@ -13,7 +13,7 @@
 - Writes are allowed only into target cells that were validated as blank during pre-write validation (including append targets that are blank by construction).
 - If a crash/interruption occurs during the write phase, the run must be marked uncertain/incomplete.
 - In uncertain/incomplete write state, printing and email moves are hard-blocked.
-- Any rerun after uncertain/incomplete write state must begin with a recovery check against the workbook backup and the recorded staged write plan before any new write attempt.
+- Assess an interrupted batch against its backup and plan during manual recovery. A new batch does not scan unresolved history before writing.
 
 ## File storage rules
 
@@ -584,7 +584,7 @@ The dashboard column is verification-only and should not be used to drive other 
 - The run initialization stage must capture both the email snapshot and a master-workbook backup before write-capable phases continue.
 - The workbook write stage must commit as an all-or-nothing batch from the approved staged write plan.
 - If write state is uncertain/incomplete, downstream print and mail-move stages must not run.
-- Rerun entry must perform recovery validation using the backup artifact plus recorded staged write plan before allowing new writes.
+- Preserve prior uncertainty for audit. Evaluate fresh writes against current targets and current-run evidence. Retain separate duplicate, printing and mail delivery safeguards.
 - Print execution must persist deterministic per-group progress markers.
 - Live PDF printing is a silent submission flow through hidden Acrobat OLE automation plus the `JSObject` bridge; physical paper completion is not a decision gate in phase 1.
 - If the machine's Acrobat COM bridge does not expose the `JSObject` print-parameter path, the adapter may fall back to hidden `AVDoc.PrintPagesSilent` submission while preserving deterministic document order.
@@ -611,7 +611,7 @@ The dashboard column is verification-only and should not be used to drive other 
   - stable object key order (lexicographic ascending)
   - UTF-8 byte encoding
   - LF (`\n`) normalized line endings
-- Any missing hash field, unknown algorithm value, non-hex digest, or canonicalization failure is a hard block for rerun/recovery.
+- Any missing hash field, unknown algorithm value, non-hex digest, or canonicalization failure blocks recovery of the affected run. A fresh batch validates its own evidence.
 
 ## Outlook post-processing rule
 - Blocked emails remain in `working`.

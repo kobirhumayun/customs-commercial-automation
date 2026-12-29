@@ -6,11 +6,9 @@ from contextlib import contextmanager, ExitStack
 from functools import wraps
 import os
 from pathlib import Path
-import sys
 
 from project.exceptions import ArtifactError
 from project.models import WorkflowId
-from project.storage import write_json
 from project.workflows.recovery import assess_recovery
 from project.workflows.recovery_history import EVIDENCE_ERRORS, workbook_paths
 from project.workflows.run_index import unresolved_runs
@@ -23,6 +21,7 @@ def _quote(value) -> str:
 
 def assess_history(*, runs: Path, backups: Path, workbook: Path, snapshot,
                    exclude: Path | None = None, config_path: Path | None = None) -> list[dict]:
+    """Report historical risks for manual inspection without gating fresh writes."""
     findings = []
     for workflow in WorkflowId:
         for root, reason in unresolved_runs(runs, workflow, exclude):
@@ -85,28 +84,3 @@ def protect_import_writer(run):
         with workbook_lock(workbook, runs):
             return run(**kwargs)
     return guarded
-
-
-def check_before_write(*, paths, workbook: Path, snapshot, config_path: Path | None = None,
-                       repeat: bool = False) -> None:
-    root = paths.run_root
-    try:
-        findings = assess_history(runs=root.parent.parent, backups=paths.backup_root.parent.parent,
-                                  workbook=workbook, snapshot=snapshot, exclude=root, config_path=config_path)
-    except OSError as exc:
-        raise ArtifactError(f"Cannot inspect workbook history under {root.parent.parent}: {exc}") from exc
-    if not findings:
-        return
-    write_json(root / "recovery_assessment.json", findings)
-    blocked = []
-    for item in findings:
-        message = (f"{item['workflow_id']}/{item['run_id']} ({item['path']}): {item['reason']}, "
-                   f"{item['outcome']}. Inspect with {item['diagnostic']}")
-        if item["blocks_write"]:
-            if item.get("issues"):
-                message += " " + ", ".join(issue["code"] for issue in item["issues"])
-            blocked.append(message)
-        elif not repeat:
-            print(f"Warning: {message}", file=sys.stderr)
-    if blocked:
-        raise ArtifactError("New workbook writes blocked by unresolved history. " + "\n".join(blocked))

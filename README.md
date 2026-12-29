@@ -38,7 +38,7 @@ For normal phase-1 operation, the primary operator commands are:
 - `acknowledge-partial-print` when Acrobat times out after physical paper output
 - `execute-mail-moves`
 - `explain-run-failure` when a run stops and the operator needs the exact cause
-- `recover-run` when a prior run is uncertain or interrupted
+- `recover-run` for manual assessment of an uncertain or interrupted run. Fresh workbook writes do not scan or block on earlier runs. A new write can change the evidence available for recovery. See the [recovery decision matrix](docs/workflows.md#recovery-decision-matrix-shared-normative) before retrying interrupted work.
 
 The expected terminal paths are:
 - `new writes`:
