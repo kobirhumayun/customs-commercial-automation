@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from project.exceptions import ConfigError
 from project.config import load_workflow_config
@@ -12,7 +14,8 @@ from project.workflows.registry import get_workflow_descriptor
 
 
 class ConfigLoadingTests(unittest.TestCase):
-    def test_cli_overrides_take_precedence_over_env_and_file(self) -> None:
+    @patch.dict(os.environ, CCA_OUTLOOK_PROFILE="EnvProfile")
+    def test_cli_overrides_take_precedence_over_file(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             workflow_year = __import__("datetime").datetime.now(tz=validate_timezone("Asia/Dhaka")).year
@@ -51,7 +54,6 @@ class ConfigLoadingTests(unittest.TestCase):
                 descriptor=descriptor,
                 config_path=config_path,
                 overrides={"outlook_profile": "CliProfile"},
-                environment={"CCA_OUTLOOK_PROFILE": "EnvProfile"},
             )
 
             self.assertEqual(config.state_timezone, "Asia/Dhaka")
@@ -151,7 +153,8 @@ class ConfigLoadingTests(unittest.TestCase):
             self.assertTrue(run_root.is_dir())
             self.assertTrue(backup_root.is_dir())
 
-    def test_load_workflow_config_applies_centralized_optional_defaults_and_env_overrides(self) -> None:
+    @patch.dict(os.environ, CCA_PRINT_COMMAND_TIMEOUT_SECONDS="180")
+    def test_optional_defaults_ignore_environment(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             workflow_year = __import__("datetime").datetime.now(tz=validate_timezone("Asia/Dhaka")).year
@@ -189,7 +192,6 @@ class ConfigLoadingTests(unittest.TestCase):
             config = load_workflow_config(
                 descriptor=descriptor,
                 config_path=config_path,
-                environment={"CCA_PRINT_COMMAND_TIMEOUT_SECONDS": "180"},
             )
 
             self.assertEqual(
@@ -198,7 +200,7 @@ class ConfigLoadingTests(unittest.TestCase):
             )
             self.assertEqual(config.values["erp_report_default_lookback_days"], 365)
             self.assertEqual(config.values["bb_dashboard_back_link_text"], "Back")
-            self.assertEqual(config.values["print_command_timeout_seconds"], 180)
+            self.assertEqual(config.values["print_command_timeout_seconds"], 120)
 
 
 if __name__ == "__main__":

@@ -49,7 +49,7 @@ The command returns JSON records containing `display_name`, `folder_path`, `entr
 If a run stops with `hard_blocked_no_write`, `uncertain_not_committed`, `hard_blocked`, or another attention-required phase status, operators should first run the read-only explanation command:
 
 ```powershell
-uv run python -m project explain-run-failure export_lc_sc --config "$env:CCA_CONFIG" --run-id "<RUN_ID>"
+uv run python -m project explain-run-failure export_lc_sc --config "<absolute-path-to-workflow.toml>" --run-id "<RUN_ID>"
 ```
 
 The command summarizes primary causes separately from secondary effects by reading persisted run artifacts such as `discrepancies.jsonl`, `mail_outcomes.jsonl`, `target_probes.jsonl`, and `staged_write_plan.json`. It must not mutate Outlook, ERP, workbook, print, mail-move, or run artifacts. It is the preferred operator-facing first step before deciding whether the correct action is to fix input mails, clean a partial workbook row, use recovery, or simply rerun after correcting the environment.
@@ -57,7 +57,7 @@ The command summarizes primary causes separately from secondary effects by readi
 For a broader read-only completion summary, operators may also use:
 
 ```powershell
-uv run python -m project report-run-status export_lc_sc --config "$env:CCA_CONFIG" --run-id "<RUN_ID>"
+uv run python -m project report-run-status export_lc_sc --config "<absolute-path-to-workflow.toml>" --run-id "<RUN_ID>"
 ```
 
 This status summary should include consistency signals for historical metadata gaps, such as a terminal-success run whose phase statuses reached completion before `completed_at_utc` was persisted in older builds.
@@ -74,13 +74,13 @@ The read-only recovery precheck reports a present but invalid backup workbook or
 When the live ERP report page requires form input and export/download interaction rather than exposing a stable HTML table, operators may use the read-only debug command below to capture selectors and output artifacts:
 
 ```powershell
-uv run python -m project inspect-erp-download export_lc_sc --config "$env:CCA_CONFIG" --headed
+uv run python -m project inspect-erp-download export_lc_sc --config "<absolute-path-to-workflow.toml>" --headed
 ```
 
 For the import BTB LC PI-register report, use the same helper with the import workflow id:
 
 ```powershell
-uv run python -m project inspect-erp-download import_btb_lc --config "$env:CCA_CONFIG" --headed
+uv run python -m project inspect-erp-download import_btb_lc --config "<absolute-path-to-workflow.toml>" --headed
 ```
 
 The command accepts repeated `--fill SELECTOR=VALUE` inputs plus optional selectors for submit, post-submit wait state, download menu, and download format click.
@@ -92,7 +92,7 @@ For stable local reuse, the same fill values may be stored in config under:
 Typical example:
 
 ```powershell
-uv run python -m project inspect-erp-download export_lc_sc --config "$env:CCA_CONFIG" --headed `
+uv run python -m project inspect-erp-download export_lc_sc --config "<absolute-path-to-workflow.toml>" --headed `
   --fill "#fromDate=2026-03-01" `
   --fill "#toDate=2026-03-31" `
   --submit-selector "#btnShow" `
@@ -271,17 +271,25 @@ Workbook-level or row-level aggregate probes are not sufficient to classify part
 
 ### Selecting a launcher environment
 
-Before replacing an old shortcut, identify its intended TOML, document base, workbook, state and backup locations. Set `-Config` on the shortcut or set `CCA_CONFIG` in the launching environment. For a double-click shortcut, the Windows desktop process must inherit that variable. Use absolute paths in TOML and environment variables. Old shortcuts with no arguments now stop if no config is selected. Retain historical folders and filenames.
+Each checkout needs its own selection. Create `.env` from `.env.example` once in the repository root. Replace the empty value with an existing absolute TOML path. Keep the actual TOML outside the checkout. Use UTF-8, with or without a BOM. Spaces in paths need no quotes.
 
-| Destination | Explicit PowerShell option | Environment | TOML or default |
-| --- | --- | --- | --- |
-| Config | `-Config` | `CCA_CONFIG` | Required |
-| Launcher logs | `-LauncherLogRoot` | `CCA_LAUNCHER_LOG_ROOT` | `launcher_log_root` or `<report_root>/launcher_logs` |
-| Export, UD documents | `-DocumentRootBase` | `CCA_DOCUMENT_ROOT` | `document_root` |
-| Import documents | `-ImportDocumentRoot` | `CCA_IMPORT_DOCUMENT_ROOT` | `import_document_root` |
-| Original Import reports | `-OutputDirectory` | Inherits selected report root | `BTB LC Current Live` or `BTB LC File Picker Live` under that root |
+```dotenv
+CCA_CONFIG=C:\Example Folder\workflow.toml
+```
 
-BB needs no document folder. Check `CCA_REPORT_ROOT`, `CCA_RUN_ARTIFACT_ROOT`, `CCA_BACKUP_ROOT`, `CCA_MASTER_WORKBOOK_ROOT` and `CCA_MASTER_WORKBOOK_PATH_TEMPLATE` when switching environments. Environment overrides take precedence even when the TOML file is explicitly selected. Use `-PreviewCommand` to inspect the paths and resolved yearly workbook before a live run. It exits before logging, folder creation, file selection, readiness checks and integrations. An invalid selection stops startup. Preview does not establish live readiness.
+Only blank lines, whole-line comments starting with `#` and one literal `CCA_CONFIG=` assignment are accepted. No shell expansion, quotes, duplicate keys or extra settings. The launcher reads only its checkout's pointer. A missing or invalid selection stops startup. An explicit absolute `-Config` bypasses the pointer even if the pointer is invalid. An invalid explicit selection never falls back.
+
+Before migrating, confirm the intended TOML, workbook, state, backup, report and document locations. Move required values previously supplied through Windows `CCA_*` variables into the protected external TOML. Applications ignore those variables even for direct CLI commands. Remove old shortcut overrides if they should follow the local pointer. Retain historical folders and filenames. A fresh checkout needs its own pointer. Ordinary pulls preserve the ignored file.
+
+| Destination | Explicit PowerShell option | Local setting or default |
+| --- | --- | --- |
+| Config | `-Config` | Repository `.env` |
+| Launcher logs | `-LauncherLogRoot` | `launcher_log_root` or `<report_root>/launcher_logs` |
+| Export, UD documents | `-DocumentRootBase` | `document_root` |
+| Import documents | `-ImportDocumentRoot` | `import_document_root` |
+| Original Import reports | `-OutputDirectory` | `BTB LC Current Live` or `BTB LC File Picker Live` under the report root |
+
+Run `.\scripts\check_config.cmd` to validate all five destinations with the local pointer or pass `-Config "C:\Example Folder\workflow.toml"` for a one-time selection. A nonzero exit means the selection or at least one preview failed. BB needs no document folder. Check the displayed source and paths against the intended environment. A valid TOML for the wrong environment can pass. Use each shortcut's `-PreviewCommand` with its actual arguments to verify individual overrides. Both checks exit before logging, folder creation, file selection and integrations. Live readiness and recovery history still require separate checks.
 
 Direct CLI callers retain their command-specific options. Pass `--config` explicitly and use supported `--set` overrides. For live writes with Outlook, Export and UD use `--document-root` or the configured `document_root`. Configured Import live writes use `--import-document-root` or the configured `import_document_root` for Current Full storage and File Picker selection boundaries. Both Import commands keep `--output`. Offline File Picker without a config continues to use output-local state and backups and has no configured index destination.
 

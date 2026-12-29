@@ -53,7 +53,7 @@ class WorkbookStartupTests(unittest.TestCase):
                 with self.subTest(name=name):
                     wrapper = launchers.ROOT / "scripts" / f"run_{name}.cmd"
                     result = subprocess.run(
-                        ["cmd.exe", "/d", "/c", str(wrapper), "-Config", str(self.config)],
+                        ["cmd.exe", "/d", "/c", "call", str(wrapper), "-Config", str(self.config)],
                         cwd=self.root, input="\n", capture_output=True, text=True, timeout=40,
                     )
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)

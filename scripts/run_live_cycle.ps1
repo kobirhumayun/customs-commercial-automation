@@ -1,6 +1,6 @@
 param(
     [string]$Workflow = "export_lc_sc",
-    [string]$Config = "",
+    [ValidateNotNullOrEmpty()][string]$Config,
     [string]$DocumentRootBase = "",
     [string]$LauncherLogRoot = "",
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
@@ -168,6 +168,7 @@ $script:LauncherLogPath = Join-Path $LauncherLogRoot ("{0}.{1}.log" -f $Workflow
 New-Item -ItemType File -Path $script:LauncherLogPath | Out-Null
 
 Write-LauncherLine "Workflow: $Workflow" "Cyan"
+Write-LauncherLine "Config source: $($paths.config_source)" "Cyan"
 Write-LauncherLine "Config: $Config" "Cyan"
 if (-not $isBBDashboardWorkflow) { Write-LauncherLine "Document root: $documentRoot" "Cyan" }
 Write-LauncherLine "Launcher log: $script:LauncherLogPath" "Cyan"

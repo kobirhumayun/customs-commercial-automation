@@ -11,7 +11,6 @@ from project.models.enums import WorkflowId
 from project.utils.time import validate_timezone
 from project.workflows.registry import WorkflowDescriptor
 
-ENV_PREFIX = "CCA_"
 PATH_KEYS = {
     "report_root",
     "run_artifact_root",
@@ -82,68 +81,6 @@ OPTIONAL_CONFIG_DEFAULTS: dict[str, Any] = {
     "bb_dashboard_snapshot_poll_interval_ms": 100,
     "print_command_timeout_seconds": 120,
 }
-OPTIONAL_ENV_CONFIG_KEYS = tuple(
-    sorted(
-        {
-            *OPTIONAL_CONFIG_DEFAULTS.keys(),
-            "print_printer_name",
-            "print_printer_driver",
-            "print_printer_port",
-            "playwright_storage_state_path",
-            "acrobat_executable_path",
-            "bb_dashboard_username",
-            "bb_dashboard_password",
-            "bb_dashboard_username_selector",
-            "bb_dashboard_password_selector",
-            "bb_dashboard_submit_selector",
-            "bb_dashboard_post_login_wait_selector",
-            "bb_dashboard_search_input_selector",
-            "bb_dashboard_search_button_selector",
-            "bb_dashboard_detail_ready_selector",
-            "bb_dashboard_no_result_selector",
-            "bb_dashboard_beneficiary_selector",
-            "bb_dashboard_irc_selector",
-            "bb_dashboard_erc_selector",
-            "bb_dashboard_lc_date_selector",
-            "bb_dashboard_last_shipment_selector",
-            "bb_dashboard_expiry_date_selector",
-            "bb_dashboard_lc_value_selector",
-            "bb_dashboard_foreign_lc_selector",
-            "bb_dashboard_quantity_selector",
-            "import_amount_currency",
-            "import_destination_success_entry_id",
-            "import_document_root",
-            "document_root",
-            "launcher_log_root",
-            "import_erp_base_url",
-            "import_erp_login_url",
-            "import_erp_pi_register_relative_url",
-            "import_erp_username",
-            "import_erp_password",
-            "import_erp_username_selector",
-            "import_erp_password_selector",
-            "import_erp_login_submit_selector",
-            "import_erp_post_login_wait_selector",
-            "import_erp_pi_register_fill_values",
-            "import_erp_pi_register_default_lookback_days",
-            "import_erp_pi_register_default_from_input_selector",
-            "import_erp_pi_register_default_to_input_selector",
-            "import_erp_pi_register_default_buyer_input_selector",
-            "import_erp_pi_register_default_from_input_index",
-            "import_erp_pi_register_default_to_input_index",
-            "import_erp_pi_register_default_buyer_input_index",
-            "import_erp_pi_register_default_buyer_name",
-            "import_erp_pi_register_submit_selector",
-            "import_erp_pi_register_post_submit_wait_selector",
-            "import_erp_pi_register_download_menu_selector",
-            "import_erp_pi_register_download_format_selector",
-            "erp_username",
-            "erp_password",
-            "source_working_folder_display_name",
-            "destination_success_display_name",
-        }
-    )
-)
 
 
 @dataclass(slots=True, frozen=True)
@@ -205,20 +142,14 @@ def load_workflow_config(
     descriptor: WorkflowDescriptor,
     config_path: Path | None,
     overrides: dict[str, str] | None = None,
-    environment: dict[str, str] | None = None,
     *,
     reporting: bool = False,
     required_document_root: str | None = None,
 ) -> ResolvedWorkflowConfig:
     file_values = _load_config_file(config_path) if config_path else {}
-    env_values = _load_environment_values(
-        descriptor.all_required_config_keys + OPTIONAL_ENV_CONFIG_KEYS,
-        environment,
-    )
     raw_values = {
         **OPTIONAL_CONFIG_DEFAULTS,
         **file_values,
-        **env_values,
         **(overrides or {}),
     }
     raw_values["workflow_id"] = descriptor.workflow_id.value
@@ -240,19 +171,6 @@ def _load_config_file(config_path: Path) -> dict[str, Any]:
     if not isinstance(content, dict):
         raise ConfigError("Configuration file must parse to a TOML table")
     return content
-
-
-def _load_environment_values(
-    required_keys: tuple[str, ...],
-    environment: dict[str, str] | None,
-) -> dict[str, str]:
-    env = environment if environment is not None else os.environ
-    values: dict[str, str] = {}
-    for key in required_keys:
-        env_key = f"{ENV_PREFIX}{key.upper()}"
-        if env_key in env:
-            values[key] = env[env_key]
-    return values
 
 
 def _normalize_values(values: dict[str, Any]) -> dict[str, Any]:

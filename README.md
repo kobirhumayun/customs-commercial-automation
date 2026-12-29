@@ -123,18 +123,23 @@ Save and close the selected master workbook before starting any of the five Wind
 
 Select the intended environment before launching. Existing shortcuts no longer select a fixed development drive. Start from `workflow.example.toml`, keep your local file outside source control and use absolute paths. Preserve the existing state, backup and document roots for an established environment. Never infer a deployment path from the examples.
 
-Pass `-Config` to a shortcut or set `CCA_CONFIG` in the environment inherited by the launcher. The argument wins. With neither, startup stops. Review any inherited `CCA_*` overrides before switching environments. Preview the destinations without starting a workflow, creating logs or opening a picker.
+For each new checkout, copy `.env.example` to `.env` once. Set its single line to `CCA_CONFIG=C:\Example Folder\workflow.toml` using the real absolute path without quotes. Git ignores `.env`. Normal pulls preserve this selection. Windows `CCA_*` variables no longer select a file or override any settings. Transfer any required values to the protected TOML before upgrading.
 
 ```powershell
-$env:CCA_CONFIG = Read-Host "Absolute path to the intended TOML file"
+.\scripts\check_config.cmd
+```
+
+Check the displayed source, yearly workbook, state, backup, document and report paths for all five launchers. The check is read-only. A valid file can still belong to the wrong environment. Verify shortcut-specific options with `-PreviewCommand`. An explicit absolute `-Config` takes priority over `.env`. Invalid selections stop without fallback.
+
+```powershell
 .\scripts\run_export_lc_sc_live_cycle.cmd -PreviewCommand
 .\scripts\run_ud_ip_exp_live_cycle.cmd -PreviewCommand
 .\scripts\run_bb_dashboard_verification_live_cycle.cmd -PreviewCommand
 .\scripts\run_import_btb_lc_current_live.cmd -PreviewCommand
-.\scripts\run_import_btb_lc_file_picker_live.cmd -Config "$env:CCA_CONFIG" -PreviewCommand
+.\scripts\run_import_btb_lc_file_picker_live.cmd -PreviewCommand
 ```
 
-Verify the workbook, state, backup, document and report destinations for the selected workflow. To use another TOML for a specific workflow, pass its absolute path with `-Config`. For double-click use, configure the shortcut arguments or provide the environment variable to Windows Explorer. A variable set only in a terminal applies to its child processes.
+Direct Python CLI commands keep their existing `--config` requirements. Replace the path placeholders below with the verified TOML path.
 
 See [launcher settings and CLI options](docs/workflows.md#selecting-a-launcher-environment) and [report lookup](docs/storage-layout.md#operator-indexes). Configured runs publish `<report_root>/<workflow_id>/[<launcher_path>/]<run_id>/index.html`. Only Import uses the launcher subdirectory. If publication fails, use the original reports and check the run status before taking any further action.
 
@@ -176,13 +181,13 @@ Export and UD require a stable `document_root`. Both Import paths require `impor
 If a run stops, use this read-only explanation command first. It shows the primary cause, related secondary causes, affected mail subjects, workbook row/column details, and suggested next steps:
 
 ```powershell
-uv run python -m project explain-run-failure export_lc_sc --config "$env:CCA_CONFIG" --run-id "<RUN_ID>"
+uv run python -m project explain-run-failure export_lc_sc --config "<absolute-path-to-workflow.toml>" --run-id "<RUN_ID>"
 ```
 
 For `ud_ip_exp`, use the same diagnostic command with the workflow id changed:
 
 ```powershell
-uv run python -m project explain-run-failure ud_ip_exp --config "$env:CCA_CONFIG" --run-id "<RUN_ID>"
+uv run python -m project explain-run-failure ud_ip_exp --config "<absolute-path-to-workflow.toml>" --run-id "<RUN_ID>"
 ```
 
 ## Final E2E Test Commands
@@ -190,7 +195,7 @@ Use this sequence for the final end-to-end release check on a fresh live mail:
 
 ```powershell
 $WORKFLOW = "export_lc_sc" # or "ud_ip_exp"
-$CONFIG = $env:CCA_CONFIG
+$CONFIG = Read-Host "Absolute path to the intended TOML file"
 $DOCROOT = Read-Host "Verified absolute document_root for this workflow"
 ```
 
@@ -237,13 +242,13 @@ If `execute-print` returns `print_phase_status = uncertain_incomplete` but Acrob
 Use the operator acknowledgment command to record how many leading PDFs in the planned print group physically printed:
 
 ```powershell
-uv run python -m project acknowledge-partial-print export_lc_sc --config "$env:CCA_CONFIG" --run-id "<RUN_ID>" --printed-count <N>
+uv run python -m project acknowledge-partial-print export_lc_sc --config "<absolute-path-to-workflow.toml>" --run-id "<RUN_ID>" --printed-count <N>
 ```
 
 Then rerun:
 
 ```powershell
-uv run python -m project execute-print export_lc_sc --config "$env:CCA_CONFIG" --run-id "<RUN_ID>" --live-print
+uv run python -m project execute-print export_lc_sc --config "<absolute-path-to-workflow.toml>" --run-id "<RUN_ID>" --live-print
 ```
 
 If all planned PDFs physically printed during timeout/retry attempts, acknowledge the full count. The marker will be finalized as `completed`, and one final `execute-print` pass will close the print phase without sending any additional Acrobat submission commands.
@@ -277,13 +282,13 @@ The live ERP page currently behaves like a form-driven download flow rather than
 Example:
 
 ```powershell
-uv run python -m project inspect-erp-download export_lc_sc --config "$env:CCA_CONFIG" --headed
+uv run python -m project inspect-erp-download export_lc_sc --config "<absolute-path-to-workflow.toml>" --headed
 ```
 
 Typical selector-driven run:
 
 ```powershell
-uv run python -m project inspect-erp-download export_lc_sc --config "$env:CCA_CONFIG" --headed `
+uv run python -m project inspect-erp-download export_lc_sc --config "<absolute-path-to-workflow.toml>" --headed `
   --fill "#fromDate=2026-03-01" `
   --fill "#toDate=2026-03-31" `
   --submit-selector "#btnShow" `
