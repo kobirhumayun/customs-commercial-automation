@@ -1,24 +1,42 @@
-# Ready-to-fill local config template shared across current and future workflows.
-# Copy this file outside git-tracked paths or rename it locally before use.
-# Do not commit real credentials, real profile secrets, or protected EntryIDs.
-# Select this environment with -Config or the repository .env pointer. Replace every example path.
-# Preview the shortcut with -PreviewCommand before the first live run.
+# Setup for the five Windows launchers
+# 1. Copy this template outside the checkout. Restrict access to the external TOML.
+# 2. Replace example paths, URLs, folder IDs and workstation settings. Keep secrets
+#    and real EntryIDs out of Git. Use absolute paths with forward slashes in TOML.
+# 3. Copy .env.example to .env in the checkout root. Set its only assignment to
+#    the actual unquoted absolute path, as in this example.
+#    CCA_CONFIG=C:\Example Folder\workflow.toml
+#    An explicit absolute -Config takes priority. Inherited CCA_* settings are ignored.
+#    Invalid selections stop startup. Direct CLI commands retain their --config options.
+# 4. Run .\scripts\check_config.cmd and verify all five sets of destinations.
+#    Use -PreviewCommand on each shortcut with its actual overrides. A pass does
+#    not verify credentials, folder IDs, workbook contents or live readiness.
+#
+# Use one flat TOML file. Uncomment optional examples only when needed.
+# Required values are examples. Optional settings with built-in defaults show
+# those defaults unless identified as examples.
 
+# Shared settings required for every configured workflow
+# Use the operating time zone for the run date and workbook year.
 state_timezone = "Asia/Dhaka"
 
-# Writable directories required by startup validation.
+# Use four distinct directories. Preserve existing report, state and backup roots
+# across updates so prior runs and recovery evidence remain available.
+# The workbook directory and selected yearly workbook must already exist.
 report_root = "C:/customs-automation/reports"
 run_artifact_root = "C:/customs-automation/state/runs"
 backup_root = "C:/customs-automation/state/backups"
 master_workbook_root = "C:/customs-automation/workbooks"
 
-# Use the existing stable document base for Export and UD. BB needs no document root.
+# Document storage and launcher logs
+# Export LC/SC and UD/IP/EXP require document_root unless overridden at launch.
+# BB dashboard verification uses no document root.
 document_root = "C:/customs-automation/documents-live-click"
-# Launcher logs default to <report_root>/launcher_logs.
+# Optional for all launchers. Logs default to <report_root>/launcher_logs.
 # launcher_log_root = "C:/customs-automation/launcher_logs"
-# Both Import shortcuts require their own stable document base.
-# Example for `import_btb_lc`:
+# Both Import launchers require import_document_root unless overridden at launch.
 import_document_root = "C:/customs-automation/import-documents"
+# Required by the domain rules for both Import paths. Use the three-letter workbook currency.
+# Confirm the actual currency separately. Launcher previews do not validate it.
 import_amount_currency = "USD"
 # Import workflow storage shape:
 # <import_document_root>/<BTB LC year>/
@@ -26,13 +44,18 @@ import_amount_currency = "USD"
 # then promotes deterministically validated PDFs into the year folder.
 # File Picker Path accepts only PDFs that resolve beneath import_document_root.
 
-# Outlook / ERP / browser settings.
+# Shared profile, Export ERP base URL and browser channel are required by the
+# configuration loader even for workflows that do not use those integrations.
 outlook_profile = "outlook"
 erp_base_url = "https://erp.example.local"
 playwright_browser_channel = "msedge"
+# Optional browser settings. Protect any saved session like a credential.
 playwright_headless = true
+# playwright_storage_state_path = "C:/customs-automation/secrets/erp-storage-state.json"
 
-# Export ERP report settings.
+# Export LC/SC and UD/IP/EXP report defaults
+# Optional. The download timeout also applies to the live Import PI register.
+# Adjust the selectors and zero-based indexes only when the ERP form changes.
 erp_lc_register_relative_url = "/RptCommercialExport/DateWiseLCRegisterForDocuments"
 erp_download_timeout_seconds = 120
 erp_report_default_lookback_days = 365
@@ -46,23 +69,21 @@ erp_report_download_menu_selector = ".dx-menu-item-popout"
 erp_report_download_format_selector = '.dxrd-preview-export-item-text:text-is("CSV")'
 erp_report_table_selector = "table"
 
-# Optional Playwright session/debug settings:
-# playwright_storage_state_path = "C:/customs-automation/secrets/erp-storage-state.json"
-#
-# Optional ERP report selectors for `inspect-erp-download`.
-# Fill these from Playwright codegen or manual inspection.
-# erp_report_fill_values = ["#fromDate=2026-03-01", "#toDate=2026-03-31"]
+# Optional explicit selector/value pairs for Export ERP inspection and live retrieval.
+# Fixed dates replace the calculated date range. Remove them after diagnostics.
+# erp_report_fill_values = ["#fromDate=01-Mar-2026", "#toDate=31-Mar-2026"]
 
-# Import ERP report settings for live `import_btb_lc` seller-PI
-# quantity/value retrieval. This is a separate raw-material/yarn ERP from
-# the export ERP above.
+# Import BTB LC seller PI register
+# Required for live PI retrieval. Verify this separate Import ERP address before login.
 import_erp_base_url = "https://btlerp.badshatex.com"
-import_erp_login_url = "https://btlerp.badshatex.com"
+# Optional. An empty or omitted login URL uses import_erp_base_url.
+# Override only when the login page has a different address.
+import_erp_login_url = ""
 import_erp_pi_register_relative_url = "/RptExportPInLC/PIRegisterCustomsPDL"
-# Keep real credentials in the access-restricted external TOML outside Git.
-# Inherited CCA_* variables are ignored.
+# Supply both credentials together when ERP login is needed.
 # import_erp_username = "REPLACE_WITH_USERNAME"
 # import_erp_password = "REPLACE_WITH_PASSWORD"
+# Optional login and report defaults. Verify the buyer and date range before use.
 import_erp_username_selector = "#UserID"
 import_erp_password_selector = "#PasswordH"
 import_erp_login_submit_selector = "#btnSubmit"
@@ -79,31 +100,36 @@ import_erp_pi_register_submit_selector = '[aria-label="Submit"]'
 import_erp_pi_register_post_submit_wait_selector = ".dxrd-preview-export-to:not(.dx-state-disabled)"
 import_erp_pi_register_download_menu_selector = ".dxrd-preview-export-to"
 import_erp_pi_register_download_format_selector = '.dxrd-preview-export-item-text:text-is("CSV")'
-# Optional exact overrides from Playwright codegen or manual inspection.
-# Values here replace the computed lookback/current/buyer defaults:
+# Optional fixed overrides replace the calculated dates and buyer.
+# Replace the example IDs with verified selectors. The parser splits at the
+# first equals sign, so these override selectors cannot contain an equals sign.
 # import_erp_pi_register_fill_values = [
-#   ':nth-match(input[aria-label="From Date :"], 1)=24-Mar-2026',
-#   ':nth-match(input[aria-label="To Date :"], 1)=22-Jun-2026',
-#   ':nth-match(input[aria-label="Buyer Name:"], 1)=PIONEER DENIM LIMITED',
+#   "#fromDate=24-Mar-2026",
+#   "#toDate=22-Jun-2026",
+#   "#buyerName=PIONEER DENIM LIMITED",
 # ]
 # For offline deterministic verification, direct CLI use may still pass:
 # uv run python -m project run-import-btb-lc-current ... --erp-pi-report "<path>"
 
-# Bangladesh Bank dashboard live settings for `bb_dashboard_verification`.
+# Bangladesh Bank dashboard verification
 # The workflow also supports deterministic fixtures through:
 #   validate-run bb_dashboard_verification --dashboard-json <manifest.json>
 #
 bb_dashboard_login_url = "https://exp.bb.org.bd/ords/oims/r/import/75"
+# Supply both credentials and the matching login selectors for a fresh login.
 # bb_dashboard_username = "REPLACE_WITH_USERNAME"
 # bb_dashboard_password = "REPLACE_WITH_PASSWORD"
 bb_dashboard_username_selector = "#P101_USERNAME"
 bb_dashboard_password_selector = "#P101_PASSWORD"
 bb_dashboard_submit_selector = "a.t12Button:text-is('Login')"
 bb_dashboard_post_login_wait_selector = "#P75_SEARCH_LC"
+# Live lookup requires both search selectors and all result fields below.
 bb_dashboard_search_input_selector = "#P75_SEARCH_LC"
 bb_dashboard_search_button_selector = "a.t12Button:text-is('Search')"
+# Optional page readiness and no-result indicators.
 bb_dashboard_detail_ready_selector = "#P75_BENEFICIARY_NAME"
 bb_dashboard_no_result_selector = "text=Error processing computation."
+# Required live result fields. Recheck these examples after dashboard changes.
 bb_dashboard_beneficiary_selector = "#P75_BENEFICIARY_NAME"
 bb_dashboard_irc_selector = "#P75_IMPORTER"
 bb_dashboard_erc_selector = "#P75_EXPORTER"
@@ -113,6 +139,7 @@ bb_dashboard_expiry_date_selector = "[id=\"P75_LC_EXPIRY_DATE|input\"]"
 bb_dashboard_lc_value_selector = "#P75_LC_VALUE"
 bb_dashboard_foreign_lc_selector = "xpath=//table[@id='report_R483371920050373531']//table[contains(@class,'t12standardalternatingrowcolors')]//tr[td]/td[2]"
 bb_dashboard_quantity_selector = "xpath=//table[@id='report_R483369818911373522']//table[contains(@class,'t12standardalternatingrowcolors')]//tr[td]/td[5]"
+# Optional timeouts, navigation and snapshot stability defaults.
 bb_dashboard_timeout_seconds = 120
 # Maximum wait after submitting dashboard credentials before treating login
 # as failed for this run. A failed/expired/closed dashboard session is latched;
@@ -127,29 +154,21 @@ bb_dashboard_snapshot_settle_timeout_ms = 2000
 bb_dashboard_snapshot_stability_window_ms = 200
 bb_dashboard_snapshot_poll_interval_ms = 100
 
-# Write-capable workflow settings.
-# Use the exact real workbook filename here.
-# Manual exact-name configuration is the normal production pattern.
-# Example:
-# master_workbook_path_template = "C:/customs-automation/workbooks/UP Issuing Status for the Period # 01-03-2026 to 28-02-2027.xlsx"
-#
-# Optional placeholders are supported if you intentionally want a generated pattern:
-# - {year}
-# - {workflow_id}
-# Optional examples:
-# master_workbook_path_template = "C:/customs-automation/workbooks/{year}.xlsx"
-# master_workbook_path_template = "C:/customs-automation/workbooks/{workflow_id}-{year}.xlsx"
+# Workbook and printing
+# Required for all configured workflows. Use the exact existing workbook path.
+# Update it at rollover or use {year} and {workflow_id} when the naming scheme fits.
+# Example pattern: C:/customs-automation/workbooks/{year}.xlsx
 master_workbook_path_template = "C:/customs-automation/workbooks/UP Issuing Status for the Period # 01-03-2026 to 28-02-2027.xlsx"
+# Required positive timeout in seconds.
 excel_lock_timeout_seconds = 120
-# Workstation-level live-print safety switch.
-# Leave this unchanged when switching workflows:
-# - print-capable workflows (`export_lc_sc`, `ud_ip_exp`) consult it only for live print execution
-# - non-print workflows (`import_btb_lc`, `bb_dashboard_verification`) ignore it
-# Set `false` only if this workstation should block all live print execution.
+# Required workstation switch. Set false to block live Export and UD printing.
+# Import and BB do not submit print jobs.
 print_enabled = true
 
-# Required Outlook folder EntryIDs only for Outlook-backed launcher paths.
-# `import_btb_lc` File Picker Path bypasses Outlook entirely and does not use these values.
+# Outlook folders
+# Export, UD and both configured Import launchers require the two shared EntryIDs.
+# File Picker validates these keys but does not access Outlook. Offline File Picker
+# without a config needs neither ID. BB does not require either folder.
 # Discover them with:
 # uv run python -m project inspect-outlook-folders --outlook-profile "outlook"
 #
@@ -158,22 +177,23 @@ print_enabled = true
 # uv run python -m project inspect-outlook-folders --outlook-profile "outlook" --contains "UD and LC"
 # uv run python -m project inspect-outlook-folders --outlook-profile "outlook" --contains "Import"
 #
-# Then copy the matching JSON `entry_id` values into the two fields below:
-# - source_working_folder_entry_id: the folder this workflow reads pending mails from
-# - destination_success_entry_id: the folder successful mails move to after completion
-# Finalized workflows keep their existing configuration requirements.
-# The `import_btb_lc` File Picker launcher may omit these values only through
-# its workflow-specific launcher/config adapter; generic validation is unchanged.
+# Copy the working folder and Export/UD success folder entry_id values.
 source_working_folder_entry_id = "REPLACE_WITH_WORKFLOW_WORKING_FOLDER_ENTRY_ID"
 destination_success_entry_id = "REPLACE_WITH_WORKFLOW_SUCCESS_FOLDER_ENTRY_ID"
 
-# Import BTB LC Current Full Path moves successful import mails to this dedicated
-# Outlook folder. Keep destination_success_entry_id unchanged for finalized workflows.
+# Optional display labels for audit output. They cannot replace EntryIDs.
+# source_working_folder_display_name = "Working"
+# destination_success_display_name = "Completed"
+
+# Required only for Import Current Full. Keep its success folder separate.
 import_destination_success_entry_id = "REPLACE_WITH_IMPORT_FOLDER_ENTRY_ID"
 
-# Optional live-adapter settings.
+# Optional Export and UD print settings
+# Use the installed Acrobat path and printer details for this workstation.
+# Leaving the printer name unset uses the Windows default printer.
 # acrobat_executable_path = "C:/Program Files/Adobe/Acrobat DC/Acrobat/Acrobat.exe"
 # print_printer_name = "Your Printer Name"
 # print_printer_driver = "Microsoft Print To PDF"
 # print_printer_port = "PORTPROMPT:"
+# Positive submission timeout in seconds. This does not wait for physical printing.
 print_command_timeout_seconds = 120
