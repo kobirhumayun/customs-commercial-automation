@@ -7,7 +7,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from project.config import load_workflow_config
+from project.config import load_workflow_config, require_import_currency
 from project.reporting.execution import publish_execution
 from project.reporting.operator_index import publish_index
 from project.documents import (
@@ -382,7 +382,11 @@ def _build_parser() -> argparse.ArgumentParser:
     run_import_btb_lc_parser.add_argument(
         "--config",
         type=Path,
-        help="Optional TOML config. Required when --live-erp-pi-register is supplied.",
+        help="TOML config required for live writes or live ERP. Offline runs may supply --import-amount-currency instead.",
+    )
+    run_import_btb_lc_parser.add_argument(
+        "--import-amount-currency",
+        help="Three-letter workbook currency for offline allocation without --config.",
     )
     run_import_btb_lc_parser.add_argument(
         "--import-document-root",
@@ -2999,7 +3003,11 @@ def _handle_extract_import_btb_lc(args: argparse.Namespace) -> int:
 def _handle_run_import_btb_lc_file_picker(args: argparse.Namespace) -> int:
     try:
         config = None
+        if args.apply_live_writes and args.config is None:
+            raise ConfigError("--apply-live-writes requires --config")
         if args.config is not None:
+            if args.import_amount_currency is not None:
+                raise ConfigError("Do not combine --import-amount-currency with --config.")
             descriptor = _descriptor_from_args(WorkflowId.IMPORT_BTB_LC.value)
             needs_documents = args.apply_live_writes and args.import_document_root is None
             config = load_workflow_config(
@@ -3007,11 +3015,13 @@ def _handle_run_import_btb_lc_file_picker(args: argparse.Namespace) -> int:
                 config_path=args.config,
                 overrides={},
                 required_document_root="import_document_root" if needs_documents else None,
+                validate_import_currency=True,
             )
             if needs_documents:
                 args.import_document_root = Path(config.values["import_document_root"])
         if args.live_erp_pi_register and config is None:
             raise ValueError("--live-erp-pi-register requires --config")
+        currency = config.values["import_amount_currency"] if config else require_import_currency(args.import_amount_currency)
         if args.apply_live_writes and args.workbook is None:
             raise ValueError("--apply-live-writes requires --workbook")
         if args.apply_live_writes:
@@ -3026,6 +3036,7 @@ def _handle_run_import_btb_lc_file_picker(args: argparse.Namespace) -> int:
             workbook_path=args.workbook,
         )
         summary = run_import_btb_lc_file_picker(
+            import_amount_currency=currency,
             config_path=args.config,
             input_path=args.input,
             output_directory=args.output,
@@ -3079,6 +3090,7 @@ def _handle_run_import_btb_lc_current(args: argparse.Namespace) -> int:
             descriptor=descriptor,
             config_path=args.config,
             overrides=_parse_overrides(args.overrides),
+            validate_import_currency=True,
             required_document_root=(
                 "import_document_root" if args.apply_live_writes and args.import_document_root is None else None
             ),
@@ -3146,6 +3158,7 @@ def _handle_run_import_btb_lc_current(args: argparse.Namespace) -> int:
                 raise ValueError("--move-mails requires --live-mail-moves or --simulate-mail-moves")
 
         summary = run_import_btb_lc_current_full(
+            import_amount_currency=config.values["import_amount_currency"],
             config_path=args.config,
             mail_snapshot=mail_snapshot,
             attachment_provider=attachment_provider,

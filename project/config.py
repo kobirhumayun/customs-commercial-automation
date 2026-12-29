@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -138,6 +139,19 @@ class ResolvedWorkflowConfig:
         return resolved
 
 
+def normalize_import_currency(value: object) -> str | None:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z]{3}", value.strip()):
+        return None
+    return value.strip().upper()
+
+
+def require_import_currency(value: object) -> str:
+    currency = normalize_import_currency(value)
+    if currency is None:
+        raise ConfigError("Invalid or missing import_amount_currency. Expected a three-letter code such as USD.")
+    return currency
+
+
 def load_workflow_config(
     descriptor: WorkflowDescriptor,
     config_path: Path | None,
@@ -145,6 +159,7 @@ def load_workflow_config(
     *,
     reporting: bool = False,
     required_document_root: str | None = None,
+    validate_import_currency: bool = False,
 ) -> ResolvedWorkflowConfig:
     file_values = _load_config_file(config_path) if config_path else {}
     raw_values = {
@@ -153,6 +168,10 @@ def load_workflow_config(
         **(overrides or {}),
     }
     raw_values["workflow_id"] = descriptor.workflow_id.value
+    if validate_import_currency:
+        if overrides and "import_amount_currency" in overrides:
+            raise ConfigError("Set import_amount_currency in the TOML file instead of using --set.")
+        raw_values["import_amount_currency"] = require_import_currency(file_values.get("import_amount_currency"))
     if required_document_root:
         value = raw_values.get(required_document_root)
         if not isinstance(value, str) or not value.strip() or not Path(value).is_absolute():

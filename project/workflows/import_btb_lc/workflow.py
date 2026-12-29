@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Iterable
 
+from project.config import normalize_import_currency, require_import_currency
 from project.erp import EmptyImportPIRegisterProvider, ImportPIRegisterProvider
 from project.erp.import_pi import format_import_pi_decimal, parse_import_pi_decimal
 from project.exceptions import ArtifactError
@@ -139,6 +140,7 @@ def run_import_btb_lc_file_picker(
     output_directory: Path,
     workbook_snapshot: WorkbookSnapshot,
     run_id: str,
+    import_amount_currency: str,
     run_artifact_root: Path | None = None,
     backup_root: Path | None = None,
     config_path: Path | None = None,  # Retained for existing Python callers.
@@ -151,6 +153,7 @@ def run_import_btb_lc_file_picker(
 ) -> dict[str, object]:
     """Run the file-picker import path over local PDFs or extraction JSON artifacts."""
 
+    import_amount_currency = require_import_currency(import_amount_currency)
     output_directory.mkdir(parents=True, exist_ok=True)
     extraction_directory = output_directory / "extraction"
     extraction_directory.mkdir(parents=True, exist_ok=True)
@@ -187,6 +190,7 @@ def run_import_btb_lc_file_picker(
         )
 
     allocation = allocate_import_btb_lc_documents(
+        import_amount_currency=import_amount_currency,
         documents=documents,
         workbook_snapshot=workbook_snapshot,
         run_id=run_id,
@@ -237,6 +241,7 @@ def run_import_btb_lc_current_full(
     workbook_snapshot: WorkbookSnapshot,
     import_document_root: Path,
     run_id: str,
+    import_amount_currency: str,
     run_artifact_root: Path | None = None,
     backup_root: Path | None = None,
     config_path: Path | None = None,  # Retained for existing Python callers.
@@ -251,6 +256,7 @@ def run_import_btb_lc_current_full(
     page_provider=None,
     pi_register_provider: ImportPIRegisterProvider | None = None,
 ) -> dict[str, object]:
+    import_amount_currency = require_import_currency(import_amount_currency)
     output_directory.mkdir(parents=True, exist_ok=True)
     if apply_live_writes and workbook_path is None:
         raise ValueError("--apply-live-writes requires --workbook")
@@ -388,6 +394,7 @@ def run_import_btb_lc_current_full(
                 )
 
     allocation = allocate_import_btb_lc_documents(
+        import_amount_currency=import_amount_currency,
         documents=documents,
         workbook_snapshot=workbook_snapshot,
         run_id=run_id,
@@ -466,10 +473,12 @@ def run_import_btb_lc_current_full(
 def allocate_import_btb_lc_documents(
     *,
     documents: list[ImportBTBLCDocument],
+    import_amount_currency: str,
     workbook_snapshot: WorkbookSnapshot,
     run_id: str,
     pi_register_provider: ImportPIRegisterProvider | None = None,
 ) -> ImportBTBLCAllocationResult:
+    import_amount_currency = require_import_currency(import_amount_currency)
     mapping = resolve_import_btb_lc_header_mapping(workbook_snapshot)
     active_pi_register_provider = pi_register_provider or EmptyImportPIRegisterProvider()
     report: dict[str, object] = {
@@ -485,6 +494,7 @@ def allocate_import_btb_lc_documents(
             "sheet_name": workbook_snapshot.sheet_name,
             "header_mapping": mapping.as_dict() if mapping is not None else None,
         },
+        "import_amount_currency": import_amount_currency,
         "allocation_order": [],
         "document_outcomes": [],
         "staged_write_plan": [],
@@ -515,6 +525,7 @@ def allocate_import_btb_lc_documents(
 
     for document in ordered_documents:
         outcome, operations = _allocate_one_document(
+            import_amount_currency=import_amount_currency,
             document=document,
             workbook_snapshot=workbook_snapshot,
             mapping=mapping,
@@ -910,7 +921,9 @@ def render_import_btb_lc_html_report(report: dict[str, object]) -> str:
                 f"<td>{escape(str(bank_detection.get('bank_name') or bank_detection.get('bank_id') or ''))}</td>"
                 f"<td>{escape(_format_import_report_issues(outcome.get('warnings')))}</td>"
                 f"<td>{escape(str(pi_validation.get('total_amount') or ''))}</td>"
-                f"<td>{escape(str(fields.get('currency', '') if isinstance(fields, dict) else ''))}</td>"
+                f"<td>{escape(str(fields.get('currency') or '' if isinstance(fields, dict) else ''))}</td>"
+                f"<td>{escape(str(report.get('import_amount_currency', '')))}</td>"
+                f"<td>{escape(str(outcome.get('currency_validation', '')).upper())}</td>"
                 f"<td>{escape(_format_import_raw_field_evidence(extraction_field_evidence))}</td>"
                 f"<td>{escape(_format_import_candidate_evidence(outcome.get('candidate_rows')))}</td>"
                 f"<td>{escape(_format_import_report_issues(outcome.get('hard_block_discrepancies')))}</td>"
@@ -975,7 +988,7 @@ def render_import_btb_lc_html_report(report: dict[str, object]) -> str:
         "      <h2 class=\"sticky-section-title\">Documents</h2>\n"
         "      <div class=\"table-wrap\">\n"
         "      <table class=\"wide-table\">\n"
-        "        <thead><tr><th>Decision</th><th>Filename</th><th>BTB LC</th><th>BTB LC Issue Date</th><th>BTB Value</th><th>Calculated Quantity (Kgs)</th><th>Related Export LC</th><th>SL.No.</th><th>Seller PI Number(s)</th><th>Disposition</th><th>Decision Reasons</th><th>Bank</th><th>Warnings</th><th>ERP PI Amount</th><th>Currency</th><th>Raw Extracted Values</th><th>Candidate Evidence</th><th>Discrepancies</th></tr></thead>\n"
+        "        <thead><tr><th>Decision</th><th>Filename</th><th>BTB LC</th><th>BTB LC Issue Date</th><th>BTB Value</th><th>Calculated Quantity (Kgs)</th><th>Related Export LC</th><th>SL.No.</th><th>Seller PI Number(s)</th><th>Disposition</th><th>Decision Reasons</th><th>Bank</th><th>Warnings</th><th>ERP PI Amount</th><th>Currency</th><th>Configured Currency</th><th>Currency Validation</th><th>Raw Extracted Values</th><th>Candidate Evidence</th><th>Discrepancies</th></tr></thead>\n"
         "        <tbody>\n"
         f"{rows_html}\n"
         "        </tbody>\n"
@@ -1134,6 +1147,7 @@ def _promote_import_document_if_valid(
 
 def _allocate_one_document(
     *,
+    import_amount_currency: str,
     document: ImportBTBLCDocument,
     workbook_snapshot: WorkbookSnapshot,
     mapping: ImportBTBLCHeaderMapping,
@@ -1144,11 +1158,31 @@ def _allocate_one_document(
 ) -> tuple[dict[str, object], list[WriteOperation]]:
     base = _base_document_outcome(document)
     extraction_decision = str(document.extraction_artifact.get("overall_extraction_decision", "hard_block"))
-    if extraction_decision == "hard_block":
+    currency = normalize_import_currency(document.currency)
+    currency_matches = currency == import_amount_currency
+    base["currency_validation"] = "match" if currency_matches else "mismatch" if currency else "missing_or_invalid"
+    if extraction_decision == "hard_block" or not currency_matches:
         base["decision"] = "hard_block"
-        base["hard_block_discrepancies"] = list(
-            document.extraction_artifact.get("hard_block_discrepancies", [])
-        )
+        issues = list(document.extraction_artifact.get("hard_block_discrepancies", []))
+        base["hard_block_discrepancies"] = issues
+        reasons = ["Extraction produced hard-block discrepancies."] if extraction_decision == "hard_block" else []
+        if not currency_matches:
+            message = "Extracted currency is missing or invalid." if not currency else (
+                "Extracted currency does not match the configured workbook currency."
+            )
+            reasons.append(message)
+            code = "import_currency_missing_or_mismatch"
+            if not any(isinstance(issue, dict) and issue.get("code") == code for issue in issues):
+                issues.append({
+                    "code": code,
+                    "severity": "hard_block",
+                    "message": message,
+                    "details": {
+                        "configured_currency": import_amount_currency,
+                        "extracted_currency": document.currency,
+                        "reason": base["currency_validation"],
+                    },
+                })
         if _extraction_fields_allow_pi_report_validation(document):
             pi_validation = _validate_document_pi_register(
                 document=document,
@@ -1157,7 +1191,7 @@ def _allocate_one_document(
             base["pi_register_validation"] = pi_validation
             if pi_validation["status"] != "pass":
                 base["hard_block_discrepancies"].append(pi_validation["discrepancy"])
-        base["decision_reasons"] = ["Extraction produced hard-block discrepancies."]
+        base["decision_reasons"] = reasons
         return base, []
 
     required_missing = [
@@ -1166,7 +1200,6 @@ def _allocate_one_document(
             ("btb_lc_number", document.btb_lc_number),
             ("btb_lc_date", document.btb_lc_date),
             ("btb_lc_value", document.btb_lc_value),
-            ("currency", document.currency),
             ("seller_pi_numbers", document.seller_pi_numbers),
             ("related_export_lc_number", document.related_export_lc_number),
         )
@@ -1184,7 +1217,7 @@ def _allocate_one_document(
         )
         return base, []
 
-    signature = _same_run_signature(document)
+    signature = _same_run_signature(replace(document, currency=currency))
     if document.btb_lc_number in accepted_signatures_by_btb:
         if accepted_signatures_by_btb[document.btb_lc_number] == signature:
             base["decision"] = "warning"

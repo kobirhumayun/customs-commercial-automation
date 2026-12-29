@@ -85,6 +85,7 @@ class LauncherTests(unittest.TestCase):
                 if name.startswith("bb_"):
                     self.assertIsNone(data["document_root"])
                 elif launcher:
+                    self.assertEqual(data["import_amount_currency"], "USD")
                     self.assertEqual(Path(data["document_root"]), base / "import_docs")
                     folder = "BTB LC Current Live" if launcher == "current_full" else "BTB LC File Picker Live"
                     self.assertEqual(Path(data["output_directory"]), base / "reports" / folder)
@@ -145,6 +146,14 @@ class LauncherTests(unittest.TestCase):
         result = check()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("5/5 PASSED", result.stdout)
+        self.assertEqual(result.stdout.count("import_amount_currency: USD"), 2)
+        original = self.change_setting("import_amount_currency", "US$")
+        invalid = check()
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn("3/5 PASSED", invalid.stdout)
+        self.assertIn("current_full FAIL", invalid.stdout)
+        self.assertIn("file_picker FAIL", invalid.stdout)
+        self.dev.write_text(original, encoding="utf-8")
         self.assertIn(str(self.dev), result.stdout)
         self.assertIn(str(self.dev.parent / "workbooks/book #1.xlsx"), result.stdout)
         self.change_setting("import_destination_success_entry_id", "")

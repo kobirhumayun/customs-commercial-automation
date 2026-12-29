@@ -82,7 +82,7 @@ Every discrepancy payload should include:
 | `import_btb_lc_number_invalid` | `hard_block` | import_btb_lc | Extracted BTB LC number was missing or did not match an approved bank-specific identifier shape. |
 | `import_btb_lc_date_invalid` | `hard_block` | import_btb_lc | BTB LC date was missing, ambiguous, or not a valid calendar date. |
 | `import_btb_lc_amount_invalid` | `hard_block` | import_btb_lc | BTB LC amount was missing, non-positive, ambiguous, or not a valid canonical decimal. |
-| `import_currency_missing_or_mismatch` | `hard_block` | import_btb_lc | Extracted currency was missing or differed from configured `import_amount_currency`. |
+| `import_currency_missing_or_mismatch` | `hard_block` | import_btb_lc | Extracted currency was missing, malformed or differed from configured `import_amount_currency`. |
 | `import_pi_number_invalid` | `hard_block` | import_btb_lc | No seller PI was found, or at least one extracted seller PI-like value did not match an approved import PI pattern. |
 | `import_pi_register_unavailable` | `hard_block` | import_btb_lc | The ERP import PI register could not be loaded, downloaded, or parsed for PI value/quantity validation. |
 | `import_pi_register_row_missing` | `hard_block` | import_btb_lc | One or more extracted seller PI numbers were not present in the ERP import PI register. |

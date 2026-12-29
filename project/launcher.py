@@ -59,7 +59,7 @@ def resolve_launch(workflow, *, config=None, launcher=None, document=None, log=N
         overrides[doc_key] = document
     if log is not None:
         overrides["launcher_log_root"] = log
-    settings = load_workflow_config(descriptor, path, overrides, reporting=True)
+    settings = load_workflow_config(descriptor, path, overrides, reporting=True, validate_import_currency=importing)
     values = settings.values
     for key in descriptor.all_required_config_keys:
         if values[key] is None or not str(values[key]).strip():
@@ -87,6 +87,8 @@ def resolve_launch(workflow, *, config=None, launcher=None, document=None, log=N
         folder = "BTB LC Current Live" if launcher == "current_full" else "BTB LC File Picker Live"
         output = _directory(output if output is not None else report / folder, "output")
     # Never serialize the config object, credentials, folder IDs or arbitrary environment variables.
+    if importing:
+        roots["import_amount_currency"] = values["import_amount_currency"]
     return dict(workflow=workflow, launcher=launcher, config=path,
                 config_source="Repository .env" if config is None else "Explicit -Config",
                 state_timezone=settings.state_timezone,
@@ -122,7 +124,7 @@ def check_all(config=None):
             passed += 1
             print(f"{label} PASS")
             for key, value in result.items():
-                if isinstance(value, Path) and key != "config":
+                if key == "import_amount_currency" or (isinstance(value, Path) and key != "config"):
                     print(f"  {key}: {value}")
     print(f"{passed}/{len(LAUNCHERS)} PASSED")
     return int(passed != len(LAUNCHERS))

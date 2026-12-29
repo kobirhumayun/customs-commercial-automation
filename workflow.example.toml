@@ -36,7 +36,7 @@ document_root = "C:/customs-automation/documents-live-click"
 # Both Import launchers require import_document_root unless overridden at launch.
 import_document_root = "C:/customs-automation/import-documents"
 # Required by the domain rules for both Import paths. Use the three-letter workbook currency.
-# Confirm the actual currency separately. Launcher previews do not validate it.
+# Both Import previews validate this code. Confirm it matches the workbook amounts.
 import_amount_currency = "USD"
 # Import workflow storage shape:
 # <import_document_root>/<BTB LC year>/

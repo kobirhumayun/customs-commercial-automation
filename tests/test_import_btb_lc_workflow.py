@@ -29,6 +29,107 @@ from project.workbook import WorkbookMutationOpenResult
 
 
 class ImportBTBLCWorkflowTests(unittest.TestCase):
+    def test_invalid_toml_currency_stops_both_paths_before_acquisition(self):
+        with tempfile.TemporaryDirectory() as temp, patch("project.cli.Win32ComMailSnapshotProvider") as outlook, \
+                patch("project.cli.load_import_workbook_snapshot") as workbook, \
+                patch("project.cli._load_import_pi_register_provider") as erp:
+            root = Path(temp)
+            config = root / "workflow.toml"
+            for value in (None, "", "US", "USDT", "US$", 123, True):
+                config.write_text("" if value is None else "import_amount_currency = " + json.dumps(value),
+                                  encoding="utf-8")
+                for command in (["run-import-btb-lc-current", "--live-outlook-snapshot"],
+                                ["run-import-btb-lc-file-picker", "--input", "test.pdf"]):
+                    with self.subTest(value=value, command=command), redirect_stderr(io.StringIO()) as errors:
+                        code = main([*command, "--config", str(config), "--output", str(root / "out")])
+                        self.assertEqual(code, 1)
+                        self.assertIn("import_amount_currency", errors.getvalue())
+            outlook.assert_not_called()
+            workbook.assert_not_called()
+            erp.assert_not_called()
+            self.assertEqual(list(root.iterdir()), [config])
+
+    def test_picker_currency_cannot_override_toml_or_enable_configless_writes(self):
+        with tempfile.TemporaryDirectory() as temp, patch("project.cli.load_import_workbook_snapshot") as workbook:
+            for args, expected in [
+                ([], "import_amount_currency"),
+                (["--import-amount-currency", "EUR", "--config", "unused.toml"], "Do not combine"),
+                (["--import-amount-currency", "USD", "--apply-live-writes"], "requires --config"),
+            ]:
+                with self.subTest(args=args), redirect_stderr(io.StringIO()) as errors:
+                    code = main(["run-import-btb-lc-file-picker", "--input", "test.pdf", "--output", temp, *args])
+                    self.assertEqual(code, 1)
+                    self.assertIn(expected, errors.getvalue())
+            workbook.assert_not_called()
+
+    def currency_allocation(self, *artifacts, configured="USD", rows=None):
+        return allocate_import_btb_lc_documents(
+            import_amount_currency=configured,
+            documents=[_document(artifact, snapshot_index=i) for i, artifact in enumerate(artifacts)],
+            workbook_snapshot=_workbook_snapshot(rows=rows),
+            run_id="currency-test",
+            pi_register_provider=_StaticPIRegisterProvider(),
+        )
+
+    def test_currency_normalizes_both_sides_before_duplicate_comparison(self):
+        result = self.currency_allocation(_artifact(currency="eur"), _artifact(currency="EUR"), configured=" eur ")
+        self.assertEqual(result.workflow_report["import_amount_currency"], "EUR")
+        first, second = result.workflow_report["document_outcomes"]
+        self.assertEqual(first["currency_validation"], "match")
+        self.assertEqual(second["write_disposition"], "duplicate_only_noop")
+        self.assertEqual(len(result.staged_write_plan), 4)
+
+    def test_currency_mismatch_cannot_claim_signature_or_row_in_either_order(self):
+        for codes in (("EUR", "USD"), ("USD", "EUR")):
+            with self.subTest(codes=codes):
+                result = self.currency_allocation(*[_artifact(currency=code) for code in codes])
+                outcomes = result.workflow_report["document_outcomes"]
+                invalid = outcomes[codes.index("EUR")]
+                valid = outcomes[codes.index("USD")]
+                self.assertEqual(invalid["decision"], "hard_block")
+                self.assertEqual(invalid["hard_block_discrepancies"][0]["code"], "import_currency_missing_or_mismatch")
+                self.assertEqual(valid["selected_row_index"], 3)
+                self.assertEqual(len(result.staged_write_plan), 4)
+                mail = _mail_snapshot()[0]
+                outcome = _build_current_full_mail_outcomes(
+                    mail_snapshot=[mail], relevance_by_mail_id={mail.mail_id: {"eligible": True, "import_keyword_revision": "test"}},
+                    document_outcomes=outcomes, document_mail_id={doc["document_id"]: mail.mail_id for doc in outcomes},
+                    acquisition_discrepancies=[], run_id="currency-test",
+                )[0]
+                self.assertEqual(outcome["final_decision"], "hard_block")
+                self.assertFalse(outcome["eligible_for_mail_move"])
+
+    def test_currency_blocks_invalid_json_and_workbook_duplicate_before_allocation(self):
+        row = _row(3, lc="LC-1883260400042", export_amount="100000", btb="0742260401049",
+                   issue_date="2026-05-05", import_amount="50000.00")
+        for code in ("EUR", None, "", "US$", "USDT", 123):
+            with self.subTest(code=code):
+                result = self.currency_allocation(_artifact(currency=code), rows=[row])
+                outcome = result.workflow_report["document_outcomes"][0]
+                self.assertEqual(outcome["decision"], "hard_block")
+                self.assertEqual(outcome["write_disposition"], "not_staged")
+                self.assertEqual(outcome["hard_block_discrepancies"][0]["code"], "import_currency_missing_or_mismatch")
+                self.assertEqual(result.staged_write_plan, [])
+
+    def test_currency_mismatch_keeps_report_only_pi_evidence(self):
+        artifact = _artifact(currency="EUR")
+        _mark_pi_report_prerequisites_as_passed(artifact)
+        result = self.currency_allocation(artifact)
+        outcome = result.workflow_report["document_outcomes"][0]
+        self.assertEqual(outcome["pi_register_validation"]["status"], "pass")
+        self.assertEqual(outcome["decision"], "hard_block")
+        self.assertFalse(result.staged_write_plan)
+        html = render_import_btb_lc_html_report(result.workflow_report)
+        self.assertIn("<td>EUR</td><td>USD</td><td>MISMATCH</td>", html)
+
+    def test_existing_currency_extraction_error_is_preserved_once(self):
+        artifact = _artifact(currency="", decision="hard_block")
+        artifact["hard_block_discrepancies"] = [{"code": "import_currency_missing_or_mismatch", "message": "Original"}]
+        result = self.currency_allocation(artifact)
+        outcome = result.workflow_report["document_outcomes"][0]
+        self.assertEqual(outcome["hard_block_discrepancies"], artifact["hard_block_discrepancies"])
+        self.assertEqual(outcome["decision"], "hard_block")
+
     def test_header_mapping_resolves_import_columns_without_shared_mapping(self) -> None:
         mapping = resolve_import_btb_lc_header_mapping(_workbook_snapshot())
 
@@ -56,6 +157,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
         document = _document(_artifact(value="30"))
 
         result = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=[document],
             workbook_snapshot=snapshot,
             run_id="run-import-test",
@@ -80,6 +182,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
     def test_live_import_write_preserves_amount_and_quantity_cell_formats(self) -> None:
         snapshot = _workbook_snapshot()
         allocation = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=[_document(_artifact(value="50000"))],
             workbook_snapshot=snapshot,
             run_id="run-import-format-test",
@@ -108,6 +211,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
         document = _document(_artifact(value="50000"))
 
         result = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=[document],
             workbook_snapshot=snapshot,
             run_id="run-import-test",
@@ -148,6 +252,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
         ]
 
         result = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=documents,
             workbook_snapshot=snapshot,
             run_id="run-import-normalization-test",
@@ -168,6 +273,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
         document = _document(_artifact(value="50000"))
 
         result = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=[document],
             workbook_snapshot=_workbook_snapshot(),
             run_id="run-import-test",
@@ -201,6 +307,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
         document = _document(_artifact(value="50000"))
 
         result = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=[document],
             workbook_snapshot=snapshot,
             run_id="run-import-test",
@@ -228,6 +335,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
         document = _document(_artifact(value="50000"))
 
         result = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=[document],
             workbook_snapshot=snapshot,
             run_id="run-import-test",
@@ -254,6 +362,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
         ]
 
         result = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=documents,
             workbook_snapshot=snapshot,
             run_id="run-import-test",
@@ -282,6 +391,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
         ]
 
         result = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=documents,
             workbook_snapshot=snapshot,
             run_id="run-import-test",
@@ -310,6 +420,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
         document = _document(_artifact(value="50000"))
 
         result = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=[document],
             workbook_snapshot=snapshot,
             run_id="run-import-test",
@@ -361,6 +472,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
         )
 
         result = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=[document],
             workbook_snapshot=snapshot,
             run_id="run-import-partial-ignored-test",
@@ -401,6 +513,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
                     exit_code = main(
                         [
                             "run-import-btb-lc-file-picker",
+                            "--import-amount-currency", "USD",
                             "--input",
                             str(input_dir),
                             "--output",
@@ -459,6 +572,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
             config_path.write_text(
                 "\n".join(
                     [
+                        'import_amount_currency = "USD"',
                         'state_timezone = "Asia/Dhaka"',
                         f'report_root = "{(root / "reports").as_posix()}"',
                         f'run_artifact_root = "{(root / "runs").as_posix()}"',
@@ -514,6 +628,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
         document = _document(_artifact(value="50000"))
 
         result = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=[document],
             workbook_snapshot=snapshot,
             run_id="run-import-test",
@@ -537,6 +652,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
     def test_import_report_shows_erp_values_and_candidate_evidence_on_failure(self) -> None:
         document = _document(_artifact(value="39000"))
         result = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=[document],
             workbook_snapshot=_workbook_snapshot(),
             run_id="run-import-report-failure-test",
@@ -555,7 +671,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
             "<th>Calculated Quantity (Kgs)</th><th>Related Export LC</th>"
             "<th>SL.No.</th><th>Seller PI Number(s)</th><th>Disposition</th>"
             "<th>Decision Reasons</th><th>Bank</th><th>Warnings</th>"
-            "<th>ERP PI Amount</th><th>Currency</th>"
+            "<th>ERP PI Amount</th><th>Currency</th><th>Configured Currency</th><th>Currency Validation</th>"
             "<th>Raw Extracted Values</th><th>Candidate Evidence</th>"
             "<th>Discrepancies</th></tr></thead>"
         )
@@ -582,6 +698,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
             }
         ]
         result = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=[_document(artifact)],
             workbook_snapshot=_workbook_snapshot(),
             run_id="run-import-export-lc-failure-quantity-test",
@@ -613,6 +730,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
             }
         ]
         result = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=[_document(artifact)],
             workbook_snapshot=_workbook_snapshot(),
             run_id="run-import-export-lc-failure-amount-mismatch-test",
@@ -646,6 +764,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
             }
         ]
         result = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=[_document(artifact)],
             workbook_snapshot=_workbook_snapshot(),
             run_id="run-import-export-lc-failure-missing-pi-test",
@@ -680,6 +799,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
         ]
         blocked_document = _document(blocked_artifact, snapshot_index=0)
         allocation = allocate_import_btb_lc_documents(
+            import_amount_currency="USD",
             documents=[passing_document, blocked_document],
             workbook_snapshot=_workbook_snapshot(),
             run_id="run-import-mixed-mail-test",
@@ -729,6 +849,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
                     exit_code = main(
                         [
                             "run-import-btb-lc-file-picker",
+                            "--import-amount-currency", "USD",
                             "--input",
                             str(input_dir),
                             "--output",
@@ -769,6 +890,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
                     exit_code = main(
                         [
                             "run-import-btb-lc-file-picker",
+                            "--import-amount-currency", "USD",
                             "--input",
                             str(second),
                             "--input",
@@ -814,6 +936,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
                 exit_code = main(
                     [
                         "run-import-btb-lc-file-picker",
+                        "--import-amount-currency", "USD",
                         "--input",
                         str(pdf_path),
                         "--output",
@@ -851,6 +974,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
                     exit_code = main(
                         [
                             "run-import-btb-lc-file-picker",
+                            "--import-amount-currency", "USD",
                             "--input",
                             str(input_dir),
                             "--output",
@@ -899,6 +1023,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
             )
 
             summary = run_import_btb_lc_current_full(
+                import_amount_currency="USD",
                 mail_snapshot=mail_snapshot,
                 attachment_provider=DirectoryAttachmentContentProvider(attachment_root),
                 output_directory=output_dir,
@@ -931,6 +1056,7 @@ class ImportBTBLCWorkflowTests(unittest.TestCase):
             (attachment_root / "0742260401049.pdf").write_bytes(b"%PDF-1.4\nsynthetic\n")
 
             summary = run_import_btb_lc_current_full(
+                import_amount_currency="USD",
                 mail_snapshot=mail_snapshot,
                 attachment_provider=DirectoryAttachmentContentProvider(attachment_root),
                 output_directory=root / "out",
@@ -1384,6 +1510,7 @@ def _config_path(root: Path) -> Path:
     config_path.write_text(
         "\n".join(
             [
+                'import_amount_currency = "USD"',
                 'state_timezone = "Asia/Dhaka"',
                 f'report_root = "{(root / "reports").as_posix()}"',
                 f'run_artifact_root = "{(root / "runs").as_posix()}"',
